@@ -63,7 +63,16 @@ class UpstashKV implements KV {
     return (await this.r.lrange(k(key), start, stop)) as string[];
   }
   async hgetall(key: string) {
-    return ((await this.r.hgetall<Record<string, string>>(k(key))) ?? {}) as Record<string, string>;
+    // With automaticDeserialization off, Upstash returns HGETALL as a flat
+    // [field, value, field, value, ...] array rather than an object.
+    const raw = (await this.r.hgetall(k(key))) as unknown;
+    if (!raw) return {};
+    if (Array.isArray(raw)) {
+      const out: Record<string, string> = {};
+      for (let i = 0; i + 1 < raw.length; i += 2) out[String(raw[i])] = String(raw[i + 1]);
+      return out;
+    }
+    return raw as Record<string, string>;
   }
   async hget(key: string, field: string) {
     return ((await this.r.hget<string>(k(key), field)) ?? null) as string | null;
