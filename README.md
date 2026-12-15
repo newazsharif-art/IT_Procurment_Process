@@ -57,7 +57,7 @@ curl -X POST http://localhost:3000/api/opus/events \
 
 ## Opus off-platform tasks
 
-`POST /api/opus/tasks?taskType=<type>` receives Opus off-platform task dispatches (same `x-api-key` as `/api/opus/events`). The `taskType` query parameter names the task; today only `WITH_HOD_R1`, the HOD round-1 review (`specs/02-spec-approveServiceRequestR1.md`): the SR moves to **Waiting for HOD approval · Round 1**, and the HOD's decision is sent back on the task's callback in its "Response JSON" output `workflow_output_smtuumcbw` (the SR JSON + `hodReviewStatus` + `commentToRequestorR1`). The callback token is kept in `opustask:{requestId}`, never on the SR. In simulated mode the dispatch is generated after submit (or by *Run AI review* on SR-1049), and callbacks use `sim://` URLs that are logged, not sent.
+`POST /api/opus/tasks?taskType=<type>` receives Opus off-platform task dispatches (same `x-api-key` as `/api/opus/events`). The `taskType` query parameter names the task: `WITH_HOD_R1`, the HOD round-1 review (`specs/02-spec-approveServiceRequestR1.md`), and `RETURNED_R1`, the requester's revision after a round-1 return (`specs/03-spec-reviseServiceRequestR1.md`, completed on resubmit with the full revised SR). For `WITH_HOD_R1`: the SR moves to **Waiting for HOD approval · Round 1**, and the HOD's decision is sent back on the task's callback in its "Response JSON" output `workflow_output_smtuumcbw` (the SR JSON + `hodReviewStatus` + `commentToRequestorR1`). The callback token is kept in `opustask:{requestId}`, never on the SR. In simulated mode the dispatch is generated after submit (or by *Run AI review* on SR-1049), and callbacks use `sim://` URLs that are logged, not sent.
 
 ## Reset and seed
 

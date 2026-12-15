@@ -148,13 +148,18 @@ export interface SeedBundle {
   seq: { sr: number; po: number; rfq: number };
 }
 
-/** A seeded HOD round-1 task: the SR JSON + AI result, as Opus would have dispatched it. */
-function hodTaskR1(s: ServiceRequest): OpusTask {
+/**
+ * A seeded round-1 off-platform task, as Opus would have dispatched it: HOD approval (spec 02) for
+ * WITH_HOD, requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON.
+ */
+function seedTaskR1(s: ServiceRequest): OpusTask {
+  const srJson: Record<string, unknown> = { ...srCaseFields(s), aiReviewStatus: s.aiReviewStatus, aiDecision: s.aiDecision, aiComment: s.aiComment };
+  const revision = s.status === "RETURNED";
+  if (revision) Object.assign(srJson, { hodReviewStatus: false, commentToRequestorR1: s.lastReturnComment ?? "" });
   return {
-    requestId: s.requestId, executionId: s.openTaskId, taskType: "HOD_SR_REVIEW", revisionRound: 0,
+    requestId: s.requestId, executionId: s.openTaskId, taskType: revision ? "REQUESTER_REVISION" : "HOD_SR_REVIEW", revisionRound: 0,
     callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
-    srInput: JSON.stringify({ ...srCaseFields(s), aiReviewStatus: s.aiReviewStatus, aiDecision: s.aiDecision, aiComment: s.aiComment }),
-    receivedAt: s.taskCreatedAt,
+    srInput: JSON.stringify(srJson), receivedAt: s.taskCreatedAt,
   };
 }
 
@@ -288,7 +293,9 @@ export function buildSeed(): SeedBundle {
       justification: "One wireless mouse for each team member, plus 4 spares. The current wired mice cannot reach the new sit-stand desks.",
       lastReturnBy: "Daniel Lim", lastReturnAt: t("2026-12-14 16:45"),
       lastReturnComment: "Ten mice for a team of six? Please request one per person, or explain why you need the spares.",
-      ...task("task-81c2", "REQUESTER_REVISION", "2026-12-14 16:45"),
+      ...task("sim-exec-1031", "REQUESTER_REVISION", "2026-12-14 16:45"),
+      aiReviewedAt: t("2026-12-11 09:25"), aiReviewStatus: true, aiDecision: "RETURN",
+      aiComment: "You asked for 10 × Wireless mouse for 6 people. Please request one per person, or explain why you need a different number.",
     });
     srs.push(s);
     front(s, "2026-12-11 09:20");
@@ -595,7 +602,7 @@ export function buildSeed(): SeedBundle {
     justification: "",
   }));
 
-  const opusTasks = srs.filter((s) => s.status === "WITH_HOD" && s.revisionRound === 0).map(hodTaskR1);
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0).map(seedTaskR1);
   return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1050, po: 41, rfq: 0 } };
 }
 

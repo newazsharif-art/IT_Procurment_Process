@@ -67,6 +67,10 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
       throw new EventError("HOD round 1 is an off-platform task: send it to POST /api/opus/tasks?taskType=WITH_HOD_R1", 409);
     }
   }
+  // Spec 03: the requester revision (only after a round-1 return) is an off-platform task too.
+  if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "REQUESTER_REVISION") {
+    throw new EventError("The requester revision is an off-platform task: send it to POST /api/opus/tasks?taskType=RETURNED_R1", 409);
+  }
 
   const first = await markEventProcessed(String(e.eventId));
   if (!first) return { eventId: e.eventId, eventType: e.eventType, duplicate: true, requestId: sr.requestId, status: sr.status };

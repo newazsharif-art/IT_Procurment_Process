@@ -334,7 +334,8 @@ Form in three sections, with a side panel.
 - Editable: Hardware type, Quantity, Requested for, Description, Delivery address, Needed by, Justification. Changed fields get a primary outline and the helper "Changed from …" or "Changed · answers the HOD's comment".
 - Side panel **Changes since round 1**: each changed field with old → new value (estimated cost included). Long text shows "Rewritten".
 - Note: "The resubmitted request goes straight back to Daniel Lim."
-- Action: **Resubmit to HOD**. This completes the Opus revision task (call C). **No AI re-check.** Status becomes `WITH_HOD` with `revisionRound` 1.
+- Action: **Resubmit to HOD**. This completes the Opus revision task (call C) through its off-platform task callback (`specs/03-spec-reviseServiceRequestR1.md`); the SR moves only once Opus accepts. **No AI re-check.** Status becomes `WITH_HOD` with `revisionRound` 1.
+- **Resubmit to HOD** is enabled only while the Opus revision task is open (`opustask:{requestId}`); otherwise R4 shows "Opus hasn't opened the revision task yet. Refresh in a moment."
 
 ### H1 · Approvals inbox
 
@@ -601,7 +602,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 |---|---|---|
 | A | Submit request (R1) | Initiate an Opus case, then execute it (see `specs/01-spec-newSR.md`) |
 | B | HOD decision on SR (H2) | Round 1: complete the off-platform task through its callback (see `specs/02-spec-approveServiceRequestR1.md`). Round 2: complete task `HOD_SR_REVIEW` |
-| C | Requester resubmits (R4) | Complete task `REQUESTER_REVISION` |
+| C | Requester resubmits (R4) | Complete the off-platform task "Procurement Request Input Revision" through its callback (see `specs/03-spec-reviseServiceRequestR1.md`) |
 | D | Send RFQ (P2) | Complete task `VENDOR_SELECTION` |
 | E | Close RFQ now (P3) | Close RFQ and start scoring |
 | F | Confirm vendor (P4) | Complete task `VENDOR_CHOICE` |
@@ -664,6 +665,12 @@ The JSON string is the SR JSON exactly as Opus sent it, plus `hodReviewStatus` (
 ```
 
 **C · Requester resubmits** (all editable fields are sent, changed or not)
+
+Since spec 03: `POST {callback.url}` with the callback token header, body
+`{ "output_data": { "workflow_output_x626gthil": "<JSON string>" }, "status": "success" }`. The JSON
+string is the HOD round-1 Response JSON Opus sent (round-1 keys kept), with the revised fields,
+`status` `RESUBMITTED`, `revisionRound` 1, `changedFields` and `resubmittedAt`. The flat payload
+below is the pre-spec-03 placeholder call, kept for reference:
 
 ```json
 {
@@ -817,6 +824,10 @@ and moves the SR from `AI_REVIEW` to `WITH_HOD` (`specs/02-spec-approveServiceRe
 rejected with 409, because the SR would have no Opus task to complete. `AI_REVIEW_COMPLETED` is still
 accepted (it only stores AI fields) but no longer used by the round-1 flow.
 
+**The requester revision is not an event either.** After a round-1 return, Opus calls
+`POST /api/opus/tasks?taskType=RETURNED_R1` (`specs/03-spec-reviseServiceRequestR1.md` section 3), and
+`TASK_CREATED (REQUESTER_REVISION)` is rejected with 409.
+
 | eventType | Sent when | Portal effect |
 |---|---|---|
 | `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR (not used since spec 02) | Store AI result; activity entry |
@@ -834,7 +845,7 @@ accepted (it only stores AI fields) but no longer used by the round-1 flow.
 | taskType | Status |
 |---|---|
 | `HOD_SR_REVIEW` | `WITH_HOD` (round 2 only; round 1 comes from the off-platform task) |
-| `REQUESTER_REVISION` | `RETURNED` |
+| `REQUESTER_REVISION` | `RETURNED` (not accepted since spec 03: it arrives as the `RETURNED_R1` off-platform task) |
 | `VENDOR_SELECTION` | `SELECT_VENDORS` |
 | `VENDOR_CHOICE` | `SCORES_READY` |
 | `PO_FIRST_REVIEW` | `PO_FIRST_REVIEW` |

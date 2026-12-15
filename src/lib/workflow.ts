@@ -10,7 +10,10 @@ import {
   opusTaskOps, poOps, rfqOps, writeSR,
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
-import { completeHodReviewR1, simulateAfterHodReviewR1, simulateHodTaskDispatch } from "./opus/tasks";
+import {
+  completeHodReviewR1, completeRequesterRevisionR1, simulateAfterHodReviewR1, simulateAfterRequesterRevisionR1,
+  simulateHodTaskDispatch,
+} from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, CHOICE_REASONS, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
@@ -213,14 +216,11 @@ async function hodDecisionR1(user: DemoUser, sr: ServiceRequest, decision: "APPR
   const task = await getOpusTask(srId);
   if (!task) throw new ApiError(409, `${srId} is not waiting for your review`);
   const now = nowIso();
+  let hodResponse = "";
   try {
-    await completeHodReviewR1(task, decision, comment);
+    hodResponse = await completeHodReviewR1(task, decision, comment);
   } catch (e) {
-    if (!(e instanceof OpusCallbackError)) throw e;
-    console.error(`Opus task callback for ${srId} failed: ${e.message}`);
-    if (e.kind === "gone") throw new ApiError(409, "Opus is no longer waiting for this decision. Refresh the page.");
-    if (e.kind === "config") throw new ApiError(500, "Opus task is not configured for this decision. Contact the administrator.");
-    throw new ApiError(502, "We couldn't send your decision to Opus. Try again.");
+    throw callbackApiError(e, srId, "decision");
   }
   const next: ServiceRequest = { ...sr, openTaskId: "", openTaskType: "", updatedAt: now };
   let activity: Activity;
@@ -234,8 +234,17 @@ async function hodDecisionR1(user: DemoUser, sr: ServiceRequest, decision: "APPR
     activity = act(sr, user.name, `Returned by ${user.name}`, comment, now);
   }
   await writeSR(next, [activity], [opusTaskOps.del(srId)]);
-  await simulateAfterHodReviewR1(srId, decision);
+  await simulateAfterHodReviewR1(srId, decision, hodResponse);
   return { requestId: srId, status: next.status };
+}
+
+/** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision"): unknown {
+  if (!(e instanceof OpusCallbackError)) return e;
+  console.error(`Opus task callback for ${srId} failed: ${e.message}`);
+  if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
+  if (e.kind === "config") return new ApiError(500, `Opus task is not configured for this ${what}. Contact the administrator.`);
+  return new ApiError(502, `We couldn't send your ${what} to Opus. Try again.`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,7 +256,10 @@ export const EDITABLE_ON_REVISE = ["hardwareType", "quantity", "requestedFor", "
 export async function resubmit(user: DemoUser, srId: string, input: Partial<RequestInput>) {
   const sr = await getSR(srId);
   if (!sr || sr.requesterEmail !== user.email) throw new ApiError(404, "Request not found");
-  if (sr.status !== "RETURNED") throw new ApiError(409, `${srId} is not waiting for a revision`);
+  if (sr.status !== "RETURNED" || sr.revisionRound !== 0) throw new ApiError(409, `${srId} is not waiting for a revision`);
+  // Spec 03: the revision completes Opus's off-platform task, so the task must be open.
+  const task = await getOpusTask(srId);
+  if (!task || task.taskType !== "REQUESTER_REVISION") throw new ApiError(409, `${srId} is not waiting for a revision`);
   const merged = { ...sr, ...pick(input, EDITABLE_ON_REVISE), hodEmail: sr.hodEmail } as unknown as RequestInput;
   const errors = validateRequest(merged);
   if (Object.keys(errors).length) throw new ApiError(422, "Check the highlighted fields", errors);
@@ -277,14 +289,14 @@ export async function resubmit(user: DemoUser, srId: string, input: Partial<Requ
     resubmittedAt: now, openTaskId: "", openTaskType: "", updatedAt: now,
   });
   const human = changed.map((c) => c.replace(/([A-Z])/g, " $1").toLowerCase()).join(", ");
-  await writeSR(next, [act(sr, user.name, "Request resubmitted", `Round 2 of 2 · changed: ${human || "nothing"}`, now)]);
-  await callOpus("C", {
-    opusTaskId: sr.openTaskId, taskType: "REQUESTER_REVISION", requestId: srId, revisionRound: 1,
-    hardwareType: next.hardwareType, placeholderUnitPrice: next.placeholderUnitPrice, quantity: next.quantity,
-    estimatedTotal: next.estimatedTotal, requestedFor: next.requestedFor, description: next.description,
-    deliveryAddress: next.deliveryAddress, neededBy: next.neededBy, justification: next.justification,
-    changedFields: changed.join(", "), resubmittedAt: now,
-  });
+  // Complete the Opus task first: the SR moves to round 2 only once Opus has accepted the revision.
+  try {
+    await completeRequesterRevisionR1(task, next, changed.join(", "), now);
+  } catch (e) {
+    throw callbackApiError(e, srId, "revision");
+  }
+  await writeSR(next, [act(sr, user.name, "Request resubmitted", `Round 2 of 2 · changed: ${human || "nothing"}`, now)], [opusTaskOps.del(srId)]);
+  await simulateAfterRequesterRevisionR1(srId);
   return { requestId: srId, status: next.status };
 }
 

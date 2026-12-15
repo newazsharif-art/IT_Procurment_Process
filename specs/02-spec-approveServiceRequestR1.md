@@ -378,7 +378,7 @@ No Opus dispatch arrives when `OPUS_BASE_URL` is unset, so the simulator produce
   `result: "Simulated Opus: task completed"`, and then the simulator emits what the workflow would do
   next:
   - APPROVE → `TASK_CREATED (VENDOR_SELECTION)` (status already `SELECT_VENDORS`, no extra activity);
-  - RETURN → `TASK_CREATED (REQUESTER_REVISION)` (status already `RETURNED`).
+  - RETURN → the `RETURNED_R1` off-platform task dispatch (spec 03), with the HOD's Response JSON as input (status already `RETURNED`).
 - Seed: SR-1046 (with the HOD, round 1) gets an `opustask:SR-1046` record and AI fields, so H2 works
   straight after a reset.
 
@@ -436,7 +436,7 @@ No questions are open.
 
 | Setting | Value |
 |---|---|
-| Webhook URL | `https://{portal production domain}/api/opus/tasks?taskType=WITH_HOD_R1` |
+| Webhook URL | `https://it-procurement-portal.vercel.app/api/opus/tasks?taskType=WITH_HOD_R1` (set in Opus, confirmed through the Opus MCP on 2026-12-15 23:57 MYT, v320, with header `x-api-key` and expected output `workflow_output_smtuumcbw`) |
 | Method | `POST` |
 | Header | `x-api-key: {OPUS_EVENTS_API_KEY}` (the same value as the portal's environment variable) |
 | Acknowledgement timeout | 15 s (default) |
@@ -470,7 +470,7 @@ Changes needed **in Opus** before this works end to end (not portal work):
    `src/lib/opus/tasks.ts`).
 2. ~~Map the router~~ Done in v303: "Route Path Checker" reads "Response JSON" (`workflow_input_9mjol22y8`)
    with prompts that set `Status` from `hodReviewStatus` (missing or unreadable → `false`).
-   "Procurement Request Input Revision" also receives it (`workflow_input_lgf64v4pv`), so it gets
+   "Procurement Request Input Revision" also receives it (`workflow_input_703kdus1s`), so it gets
    `commentToRequestorR1`.
 3. ~~Make the HOD node an off-platform task~~ Done in v291 (handler `human_task`, "Dispatches a task
    to an external system via webhook"). Set its webhook URL to
