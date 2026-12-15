@@ -9,14 +9,18 @@ import {
   choiceOp, getHardware, getPeople, getPO, getRfqBundle, getRfqId, getSR, getVendorPriority, getVendors, nextSeq,
   poOps, rfqOps, writeSR,
 } from "./repo";
-import { callOpus } from "./opus/client";
+import { callOpus, executeCase, initiateCase, OpusCaseError, simulateCaseStarted } from "./opus/client";
 import { accountAssignmentFor, CHOICE_REASONS, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
 import { rfqVendorFrom } from "./opus/generators";
 import { storePoPdf } from "./pdf/store";
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public fields?: Record<string, string>) { super(message); }
+  constructor(
+    public status: number, message: string, public fields?: Record<string, string>,
+    /** Extra top-level keys for the JSON error body (e.g. the requestId of a saved draft). */
+    public extra?: Record<string, unknown>,
+  ) { super(message); }
 }
 
 const act = (sr: ServiceRequest, actorName: string, action: string, comment = "", at = nowIso()): Activity => ({
@@ -117,22 +121,56 @@ export async function saveRequest(user: DemoUser, input: Partial<RequestInput>, 
     return { requestId: id, status: sr.status };
   }
   if (!sr.hardwareType) throw new ApiError(422, "Check the highlighted fields", { hardwareType: "Choose a hardware type" });
-  const now = nowIso();
-  sr.status = "AI_REVIEW";
-  sr.submittedAt = now;
-  sr.opusCaseId = `case-${id.slice(3)}`;
-  await writeSR(sr, [act(sr, user.name, "Request submitted", "", now)]);
-  await callOpus("A", {
-    requestId: sr.requestId, submittedAt: now, status: "SUBMITTED", revisionRound: 0,
-    requesterName: sr.requesterName, requesterEmail: sr.requesterEmail, country: sr.country,
-    businessUnit: sr.businessUnit, companyName: sr.companyName, departmentName: sr.departmentName,
-    costCentre: sr.costCentre, requestType: sr.requestType, hardwareType: sr.hardwareType,
-    placeholderUnitPrice: sr.placeholderUnitPrice, currency: "MYR", quantity: sr.quantity,
-    estimatedTotal: sr.estimatedTotal, requestedFor: sr.requestedFor, description: sr.description,
-    deliveryAddress: sr.deliveryAddress, neededBy: sr.neededBy, hodName: sr.hodName, hodEmail: sr.hodEmail,
-    justification: sr.justification,
-  });
-  return { requestId: id, status: "AI_REVIEW" };
+  return submitToOpus(user, sr, !base);
+}
+
+/** Call A (specs/01-spec-newSR.md): save as draft → initiate case → keep case id → execute case → AI_REVIEW. */
+async function submitToOpus(user: DemoUser, draft: ServiceRequest, isNew: boolean) {
+  const id = draft.requestId;
+  // 1. Persist as a draft first, so nothing is lost if Opus fails.
+  await writeSR(draft, isNew ? [act(draft, user.name, "Draft saved")] : []);
+  let sr = draft;
+  try {
+    // 2. Initiate the case, unless an earlier attempt already did (no orphan cases on retry).
+    if (!sr.opusCaseId) {
+      const caseId = await initiateCase(
+        id,
+        `${id} · ${sr.hardwareType} × ${sr.quantity}`,
+        `New IT service request ${id} from ${sr.requesterName}`,
+      );
+      sr = { ...sr, opusCaseId: caseId, updatedAt: nowIso() };
+      await writeSR(sr);
+    }
+    // 3. Execute the case with all SR fields + the case id.
+    const now = nowIso();
+    await executeCase(sr.opusCaseId, {
+      requestId: id, opusCaseId: sr.opusCaseId, submittedAt: now, status: "SUBMITTED", revisionRound: 0,
+      requesterName: sr.requesterName, requesterEmail: sr.requesterEmail, country: sr.country,
+      businessUnit: sr.businessUnit, companyName: sr.companyName, departmentName: sr.departmentName,
+      costCentre: sr.costCentre, requestType: sr.requestType, hardwareType: sr.hardwareType,
+      placeholderUnitPrice: sr.placeholderUnitPrice, currency: "MYR", quantity: sr.quantity,
+      estimatedTotal: sr.estimatedTotal, requestedFor: sr.requestedFor, description: sr.description,
+      deliveryAddress: sr.deliveryAddress, neededBy: sr.neededBy, hodName: sr.hodName, hodEmail: sr.hodEmail,
+      justification: sr.justification,
+    });
+    // 4. Case started: the SR is now with the Opus AI agent.
+    sr = { ...sr, status: "AI_REVIEW", submittedAt: now, updatedAt: now };
+    await writeSR(sr, [
+      act(sr, user.name, "Request submitted", "", now),
+      { requestId: id, at: now, actorName: "Opus", actorType: "OPUS", action: `Opus case ${sr.opusCaseId} started`, comment: "" },
+    ]);
+  } catch (e) {
+    if (!(e instanceof OpusCaseError)) throw e;
+    console.error(`Opus case call for ${id} failed: ${e.message}`);
+    if (e.kind === "config") throw new ApiError(500, "Opus workflow is not configured. Contact the administrator.", undefined, { requestId: id });
+    if (e.kind === "case_not_found") {
+      // Opus no longer knows this case: drop it, so the next submit initiates a new one.
+      await writeSR({ ...sr, opusCaseId: "", updatedAt: nowIso() });
+    }
+    throw new ApiError(502, "We couldn't submit to Opus. Your request is saved as a draft; try again.", undefined, { requestId: id });
+  }
+  await simulateCaseStarted(id);
+  return { requestId: id, status: "AI_REVIEW" as const, opusCaseId: sr.opusCaseId };
 }
 
 /* ------------------------------------------------------------------ */

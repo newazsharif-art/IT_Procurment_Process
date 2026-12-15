@@ -46,7 +46,7 @@ export const TASK_STATUS: Record<TaskType, SrStatus> = {
 /** Requester-facing labels (section 5.1) */
 export const REQUESTER_LABEL: Record<SrStatus, string> = {
   DRAFT: "Draft",
-  AI_REVIEW: "Submitted",
+  AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
   RETURNED: "Returned, revise",
   SELECT_VENDORS: "With IT Procurement",
@@ -64,7 +64,7 @@ export const REQUESTER_LABEL: Record<SrStatus, string> = {
 /** Staff-facing labels (HOD, IT Procurement) */
 export const STAFF_LABEL: Record<SrStatus, string> = {
   DRAFT: "Draft",
-  AI_REVIEW: "AI review",
+  AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
   RETURNED: "Returned",
   SELECT_VENDORS: "Select vendors",

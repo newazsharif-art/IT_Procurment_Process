@@ -13,7 +13,7 @@ export async function handle(fn: () => Promise<unknown>) {
     if (data instanceof Response) return data;
     return json(data ?? { ok: true });
   } catch (e) {
-    if (e instanceof ApiError) return json({ error: e.message, fields: e.fields ?? {} }, e.status);
+    if (e instanceof ApiError) return json({ ...e.extra, error: e.message, fields: e.fields ?? {} }, e.status);
     if (e instanceof EventError) return json({ error: e.message }, e.status);
     console.error(e);
     return json({ error: e instanceof Error ? e.message : "Unexpected error" }, 500);

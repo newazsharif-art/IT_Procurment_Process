@@ -5,9 +5,9 @@ import { getCompanies, getHardware, getPeople, getSR } from "@/lib/repo";
 import { COUNTRIES, DEPARTMENTS, REQUEST_TYPES } from "@/lib/seed/data";
 import { addDaysYmd, todayMyt } from "@/lib/format";
 
-export default async function NewRequestPage({ searchParams }: { searchParams: Promise<{ draft?: string; saved?: string }> }) {
+export default async function NewRequestPage({ searchParams }: { searchParams: Promise<{ draft?: string; saved?: string; failed?: string }> }) {
   const user = await requireRole("requester");
-  const { draft: draftId, saved } = await searchParams;
+  const { draft: draftId, saved, failed } = await searchParams;
   const draft = draftId ? await getSR(draftId) : null;
   if (draftId && (!draft || draft.requesterEmail !== user.email || draft.status !== "DRAFT")) notFound();
   const people = await getPeople();
@@ -17,6 +17,7 @@ export default async function NewRequestPage({ searchParams }: { searchParams: P
     <RequestForm
       key={draftId ?? "new"}
       draft={draft}
+      errorNotice={failed && draft ? `We couldn't submit to Opus. Your request is saved as draft ${draft.requestId}; try again.` : undefined}
       notice={saved && draft ? `Draft ${draft.requestId} saved. You can continue it from My requests.` : undefined}
       options={{
         hardware: await getHardware(),

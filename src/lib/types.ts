@@ -257,6 +257,8 @@ export interface OutboundCall {
   name: string;
   at: string;
   simulated: boolean;
-  payload: Record<string, string | number | boolean>;
+  /** Method and path called, e.g. "POST /case" (Case API calls only) */
+  path?: string;
+  payload: Record<string, unknown>;
   result: string;
 }

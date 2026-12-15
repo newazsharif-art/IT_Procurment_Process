@@ -137,7 +137,7 @@ The portal stores one `status` per service request (SR).
 | Status | Meaning | Shown to requester as | Owner of next step |
 |---|---|---|---|
 | `DRAFT` | Saved, not submitted | Draft | Requester |
-| `AI_REVIEW` | Submitted; Opus AI agent checking | Submitted | Opus |
+| `AI_REVIEW` | Submitted; Opus case started, AI agent checking | AI agent checks | Opus |
 | `WITH_HOD` | Waiting for HOD (round 1 or 2) | With HOD | HOD |
 | `RETURNED` | HOD returned it in round 1 | Returned, revise | Requester |
 | `SELECT_VENDORS` | HOD approved; IT Procurement to choose vendors | With IT Procurement | IT Procurement |
@@ -584,7 +584,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 
 | Call | When | Opus side |
 |---|---|---|
-| A | Submit request (R1) | Start the intake workflow |
+| A | Submit request (R1) | Initiate an Opus case, then execute it (see `specs/01-spec-newSR.md`) |
 | B | HOD decision on SR (H2) | Complete task `HOD_SR_REVIEW` |
 | C | Requester resubmits (R4) | Complete task `REQUESTER_REVISION` |
 | D | Send RFQ (P2) | Complete task `VENDOR_SELECTION` |

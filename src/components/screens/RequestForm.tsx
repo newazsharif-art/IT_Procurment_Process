@@ -23,7 +23,9 @@ type F = {
   hodEmail: string; justification: string;
 };
 
-export default function RequestForm({ options, defaults, draft, notice }: { options: FormOptions; defaults: F; draft: ServiceRequest | null; notice?: string }) {
+export default function RequestForm({ options, defaults, draft, notice, errorNotice }: {
+  options: FormOptions; defaults: F; draft: ServiceRequest | null; notice?: string; errorNotice?: string;
+}) {
   const router = useRouter();
   const t = useTheme().palette.m3;
   const [f, setF] = useState<F>(() =>
@@ -38,7 +40,9 @@ export default function RequestForm({ options, defaults, draft, notice }: { opti
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<"draft" | "submit" | null>(null);
-  const [message, setMessage] = useState<{ type: "error" | "success"; text: string } | null>(notice ? { type: "success", text: notice } : null);
+  const [message, setMessage] = useState<{ type: "error" | "success"; text: string } | null>(
+    errorNotice ? { type: "error", text: errorNotice } : notice ? { type: "success", text: notice } : null,
+  );
 
   const hw = options.hardware.find((h) => h.hardwareType === f.hardwareType);
   const qty = Math.max(0, Math.floor(Number(f.quantity) || 0));
@@ -61,6 +65,12 @@ export default function RequestForm({ options, defaults, draft, notice }: { opti
     const { ok, data } = await postJson("/api/requests", { ...f, quantity: f.quantity === "" ? undefined : Number(f.quantity), submit, draftId: draft?.requestId });
     setBusy(null);
     if (!ok) {
+      // Opus failed after the request was saved as a new draft: continue on that draft, so a retry reuses it.
+      if (submit && !draft && data.requestId) {
+        router.replace(`/requester/new?draft=${data.requestId}&failed=1`);
+        router.refresh();
+        return;
+      }
       setErrors(data.fields ?? {});
       setMessage({ type: "error", text: data.error ?? "Something went wrong" });
       return;

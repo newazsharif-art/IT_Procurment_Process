@@ -31,6 +31,8 @@ See [`.env.example`](./.env.example). All are optional locally.
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) | Upstash Redis. When set, all data is stored there under the `ipp:` key prefix. |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob. When set, a copy of each approved PO PDF is stored in Blob. PDFs are always streamed to the browser on download. |
 | `OPUS_BASE_URL`, `OPUS_API_KEY` | Opus API. When `OPUS_BASE_URL` is set, calls A–I are POSTed to Opus (live mode). |
+| `OPUS_CASE_API_URL` | Opus Case API base for call A (new SR): `POST /case`, then `POST /case/{caseId}/execute`. Defaults to `https://operator.opus.com/api/v1`. |
+| `OPUS_SR_WORKFLOW_ID` | Opus workflow whose case is started on submit (`6c9f4664-f48d-43cc-b95e-1423c25ce6c3`). Required in live mode. See `specs/01-spec-newSR.md`. |
 | `OPUS_EVENTS_API_KEY` | Shared key Opus must send to `POST /api/opus/events` in the `x-api-key` header (or `Authorization: Bearer`). Required in production; optional in dev. |
 | `DEMO_RESET_SECRET` | Secret for `POST /api/demo/reset`. Defaults to `demo-reset` outside production. |
 

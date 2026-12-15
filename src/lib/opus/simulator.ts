@@ -133,7 +133,7 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
   const sr = await getSR(String(payload.requestId));
   if (!sr) return [];
   switch (call) {
-    case "A": return aiReviewEvents(sr);
+    case "A2": return aiReviewEvents(sr);
     case "B":
       if (payload.decision === "APPROVE") return [taskEvent(sr, "VENDOR_SELECTION", ITP.name, ITP.email)];
       if (Number(payload.revisionRound) >= 1) return [ev(sr, "CASE_ENDED", { outcome: "CANCELLED", reason: "Returned twice by the HOD" })];
