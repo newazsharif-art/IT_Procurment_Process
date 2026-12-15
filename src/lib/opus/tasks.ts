@@ -1,0 +1,311 @@
+import "server-only";
+/**
+ * Opus off-platform tasks.
+ * - handleTaskDispatch: Opus → portal, POST /api/opus/tasks?taskType=… (also fed by the simulator).
+ * - completeHodReview / completeRequesterRevisionR1: portal → Opus, the task's callback with its
+ *   "Response JSON" output.
+ * Specs: 02-spec-approveServiceRequestR1 (WITH_HOD_R1), 03-spec-reviseServiceRequestR1 (RETURNED_R1),
+ * 04-spec-approveServiceRequestR2 (WITH_HOD_R2).
+ * Off-platform task docs: https://developer.opus.com/tasks/off-platform-task
+ */
+import type { Activity, AiDecision, OpusTask, ServiceRequest, TaskType } from "../types";
+import { getOpusTask, getSR, opusTaskOps, writeSR } from "../repo";
+import { completeOffPlatformTask, opusHost, opusMode } from "./client";
+import { EventError, handleOpusEvent } from "./events";
+import { simulateCall, simulatedAiResult } from "./simulator";
+import { srCaseFields } from "./fields";
+import { nowIso } from "../format";
+
+/**
+ * Which off-platform task a dispatch is for: the taskType query parameter of the webhook URL
+ * (POST /api/opus/tasks?taskType=WITH_HOD_R1). Opus does not say it in the body.
+ */
+export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2"] as const;
+export type DispatchTaskType = (typeof DISPATCH_TASK_TYPES)[number];
+
+/**
+ * Per off-platform task: the Opus node's input keys (SR JSON, Case ID), the output the portal fills
+ * ("Response JSON", json_string), the portal's task type while it is open, and the SR's revisionRound
+ * at that step (WITH_HOD_R1 and WITH_HOD_R2 share HOD_SR_REVIEW; the round tells them apart).
+ */
+export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; caseInput: string; output: string; taskType: TaskType; revisionRound: number }> = {
+  // spec 02: "Approve Procurement Request Round 1"
+  WITH_HOD_R1: {
+    node: "Approve Procurement Request Round 1", srInput: "workflow_input_iv334dzo7",
+    caseInput: "workflow_input_e1ljcv6up", output: "workflow_output_smtuumcbw", taskType: "HOD_SR_REVIEW", revisionRound: 0,
+  },
+  // spec 03: "Procurement Request Input Revision"
+  RETURNED_R1: {
+    node: "Procurement Request Input Revision", srInput: "workflow_input_703kdus1s",
+    caseInput: "workflow_input_9820ax0pd", output: "workflow_output_x626gthil", taskType: "REQUESTER_REVISION", revisionRound: 0,
+  },
+  // spec 04: "Approve Procurement Request - Round 2"
+  WITH_HOD_R2: {
+    node: "Approve Procurement Request - Round 2", srInput: "workflow_input_oia910jgk",
+    caseInput: "workflow_input_yix1gsbl2", output: "workflow_output_13g3m8h3q", taskType: "HOD_SR_REVIEW", revisionRound: 1,
+  },
+};
+
+/** The task config for a stored task, from its task type and round. */
+const taskConfigFor = (t: OpusTask) =>
+  t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
+
+/** Whether the stored task is the HOD review for the SR's current round (spec 02 5.1, spec 04 5.1). */
+export const isHodTaskFor = (t: OpusTask | null, sr: ServiceRequest) =>
+  !!t && t.taskType === "HOD_SR_REVIEW" && t.revisionRound === sr.revisionRound;
+
+export function dispatchTaskType(v: string | null): DispatchTaskType {
+  if (!v) throw new EventError("taskType query parameter is required");
+  if (!DISPATCH_TASK_TYPES.includes(v as DispatchTaskType)) throw new EventError(`Unknown taskType "${v}"`, 422);
+  return v as DispatchTaskType;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** A json_string value: may arrive as a string (possibly in code fences) or already as an object. */
+function parseJsonValue(v: unknown): { obj: Record<string, unknown>; raw: string } | null {
+  if (isObj(v)) return { obj: v, raw: JSON.stringify(v) };
+  if (typeof v !== "string") return null;
+  const raw = v.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try {
+    const obj = JSON.parse(raw) as unknown;
+    return isObj(obj) ? { obj, raw } : null;
+  } catch {
+    return null;
+  }
+}
+
+interface Dispatch {
+  executionId: string;
+  callback: { url: string; token: string; tokenHeader: string };
+  sr: Record<string, unknown>;
+  srRaw: string;
+  caseId: string;
+  declaresOutput: boolean;
+}
+
+function readDispatch(type: DispatchTaskType, body: unknown): Dispatch {
+  const cfg = TASKS[type];
+  const bad = () => new EventError("Not an Opus off-platform task dispatch");
+  if (!isObj(body) || !isObj(body.inputs) || !isObj(body.callback)) throw bad();
+  const executionId = str(body.execution_id).trim();
+  const cb = body.callback;
+  const callback = { url: str(cb.url).trim(), token: str(cb.token), tokenHeader: str(cb.token_header).trim() };
+  if (!executionId || !callback.url || !callback.token || !callback.tokenHeader) throw bad();
+  const inputs = body.inputs;
+  const valueOf = (k: string) => (isObj(inputs[k]) ? (inputs[k] as Record<string, unknown>).value : undefined);
+  // The SR JSON is the node's SR input; fall back to any input holding a requestId.
+  let parsed = parseJsonValue(valueOf(cfg.srInput));
+  if (!parsed?.obj.requestId) {
+    parsed = null;
+    for (const k of Object.keys(inputs)) {
+      const p = parseJsonValue(valueOf(k));
+      if (p?.obj.requestId) { parsed = p; break; }
+    }
+  }
+  if (!parsed) throw bad();
+  const schema = isObj(body.expected_output_schema) ? body.expected_output_schema : {};
+  return {
+    executionId, callback, sr: parsed.obj, srRaw: parsed.raw,
+    caseId: String(valueOf(cfg.caseInput) ?? "").trim(),
+    declaresOutput: cfg.output in schema,
+  };
+}
+
+function aiDecisionOf(v: unknown): AiDecision {
+  const d = String(v ?? "").trim().toUpperCase();
+  return d === "PASSED" || d === "RETURN" ? d : "";
+}
+
+export interface DispatchResult {
+  ok: true;
+  requestId: string;
+  status: ServiceRequest["status"];
+  duplicate: boolean;
+}
+
+/**
+ * Applies one off-platform task dispatch of the given taskType (spec 02 3.4, spec 03 3.3). The SR
+ * state is still checked as a guard against stale calls. Nothing is written unless every check passes;
+ * the SR, the task record and the activity go in one transaction.
+ */
+export async function handleTaskDispatch(taskType: DispatchTaskType, body: unknown): Promise<DispatchResult> {
+  const cfg = TASKS[taskType];
+  if (!cfg) throw new EventError(`Unknown taskType "${taskType}"`, 422);
+  const d = readDispatch(taskType, body);
+  if (!d.declaresOutput) throw new EventError(`The task must declare the output "${cfg.output}"`, 422);
+
+  let url: URL;
+  try { url = new URL(d.callback.url); } catch { throw new EventError("Callback URL is not an Opus URL", 422); }
+  const simulatedCallback = url.protocol === "sim:";
+  if (simulatedCallback ? opusMode() === "live" : url.protocol !== "https:" || url.host !== opusHost()) {
+    throw new EventError("Callback URL is not an Opus URL", 422);
+  }
+
+  const requestId = String(d.sr.requestId);
+  const sr = await getSR(requestId);
+  if (!sr) throw new EventError(`Unknown requestId ${requestId}`, 404);
+
+  const open = await getOpusTask(requestId);
+  if (open?.executionId === d.executionId || sr.openTaskId === d.executionId) {
+    return { ok: true, requestId, status: sr.status, duplicate: true };
+  }
+  if (!d.caseId) throw new EventError("Case ID input is missing");
+  if (sr.opusCaseId && d.caseId !== sr.opusCaseId) throw new EventError(`Case ID does not match ${requestId}`, 409);
+  const round = Number(d.sr.revisionRound ?? 0);
+  const at = nowIso();
+  const task: OpusTask = {
+    requestId, executionId: d.executionId, taskType: cfg.taskType, revisionRound: cfg.revisionRound,
+    callbackUrl: d.callback.url, callbackToken: d.callback.token, callbackTokenHeader: d.callback.tokenHeader,
+    srInput: d.srRaw, receivedAt: at,
+  };
+
+  let next: ServiceRequest;
+  let acts: Activity[];
+  if (taskType === "WITH_HOD_R1") {
+    if (sr.status !== "AI_REVIEW" || sr.revisionRound !== 0 || round !== 0) {
+      throw new EventError(`${requestId} is not waiting for HOD approval round 1`, 409);
+    }
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    const aiReviewStatus = d.sr.aiReviewStatus === true || d.sr.aiReviewStatus === "true";
+    const aiDecision = aiDecisionOf(d.sr.aiDecision);
+    const aiComment = String(d.sr.aiComment ?? "").trim();
+    next = {
+      ...sr, status: "WITH_HOD", revisionRound: 0, openTaskId: d.executionId, openTaskType: cfg.taskType,
+      taskCreatedAt: at, aiReviewStatus, aiDecision, aiComment, aiReviewedAt: at, updatedAt: at,
+    };
+    const verdict = !aiReviewStatus ? "Did not complete" : aiDecision === "PASSED" ? "Passed" : aiDecision === "RETURN" ? "Suggests return" : "No suggestion";
+    acts = [
+      { requestId, at, actorName: "AI agent", actorType: "AI_AGENT", action: "AI agent check complete", comment: aiComment ? `${verdict} · ${aiComment}` : verdict },
+      { requestId, at, actorName: "Opus", actorType: "OPUS", action: `Sent to ${sr.hodName} for review`, comment: "Round 1 of 2" },
+    ];
+  } else if (taskType === "WITH_HOD_R2") {
+    // WITH_HOD_R2 (spec 04): the requester resubmitted; the SR is already WITH_HOD round 2. The AI
+    // fields in the JSON are the round-1 ones and are not read again.
+    if (sr.status !== "WITH_HOD" || sr.revisionRound !== 1 || round !== 1) {
+      throw new EventError(`${requestId} is not waiting for HOD approval round 2`, 409);
+    }
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    next = { ...sr, openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts = [{ requestId, at, actorName: "Opus", actorType: "OPUS", action: `Sent to ${sr.hodName} for review`, comment: "Round 2 of 2 · final" }];
+  } else {
+    // RETURNED_R1 (spec 03): the HOD returned the SR in round 1; the requester revises it.
+    const hod = d.sr.hodReviewStatus;
+    if (!(hod === false || hod === "false")) throw new EventError(`${requestId} was not returned by the HOD`, 409);
+    if (sr.status !== "RETURNED" || sr.revisionRound !== 0 || round !== 0) {
+      throw new EventError(`${requestId} is not waiting for a revision`, 409);
+    }
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    next = { ...sr, openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts = [{ requestId, at, actorName: "Opus", actorType: "OPUS", action: `Sent back to ${sr.requesterName} to revise`, comment: "Round 2 of 2 is the last round" }];
+  }
+  await writeSR(next, acts, [opusTaskOps.set(task)]);
+  return { ok: true, requestId, status: next.status, duplicate: false };
+}
+
+/**
+ * Completes a HOD review task: Response JSON = the SR JSON exactly as Opus sent it, plus the round's
+ * decision key (read by the workflow's router) and comment. Round 1: hodReviewStatus,
+ * commentToRequestorR1 (spec 02, 6.2). Round 2: hodReviewStatusR2, commentToRequestorR2, round-1
+ * keys left unchanged (spec 04, 6). Throws OpusCallbackError if Opus does not accept it.
+ */
+export async function completeHodReview(task: OpusTask, decision: "APPROVE" | "RETURN", comment: string): Promise<string> {
+  const received = parseJsonValue(task.srInput)?.obj ?? {};
+  const r2 = task.revisionRound >= 1;
+  const added = r2
+    ? { hodReviewStatusR2: decision === "APPROVE", commentToRequestorR2: comment }
+    : { hodReviewStatus: decision === "APPROVE", commentToRequestorR1: comment };
+  const out: Record<string, unknown> = { ...received };
+  for (const k of Object.keys(added)) delete out[k];
+  Object.assign(out, added);
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "B", `Complete task HOD_SR_REVIEW (round ${r2 ? 2 : 1})`,
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+/** The fields the requester may revise, sent in full in the revision's Response JSON (spec 03, 6). */
+const REVISED_FIELDS = [
+  "hardwareType", "placeholderUnitPrice", "quantity", "estimatedTotal", "requestedFor", "description",
+  "deliveryAddress", "neededBy", "justification",
+] as const;
+
+/**
+ * Completes the requester-revision task: Response JSON = the JSON Opus sent (HOD round-1 keys kept),
+ * with the revised fields, status RESUBMITTED, revisionRound 1, changedFields and resubmittedAt
+ * (spec 03, 6). Existing keys keep their position; new keys are appended.
+ * Throws OpusCallbackError if Opus does not accept it.
+ */
+export async function completeRequesterRevisionR1(task: OpusTask, revised: ServiceRequest, changedFields: string, at: string): Promise<string> {
+  const out: Record<string, unknown> = { ...(parseJsonValue(task.srInput)?.obj ?? {}) };
+  for (const f of REVISED_FIELDS) out[f] = revised[f];
+  Object.assign(out, { status: "RESUBMITTED", revisionRound: 1, changedFields, resubmittedAt: at });
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "C", "Complete task REQUESTER_REVISION (round 1)",
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+/* ------------------------------------------------------------------ */
+/* Simulated Opus                                                      */
+/* ------------------------------------------------------------------ */
+
+/** A simulated dispatch envelope for one of the off-platform tasks. */
+function simDispatch(type: DispatchTaskType, requestId: string, srJson: string, caseId: string) {
+  const cfg = TASKS[type];
+  const executionId = `sim-exec-${requestId.replace(/\D/g, "")}-${Math.random().toString(16).slice(2, 6)}`;
+  return {
+    execution_id: executionId,
+    workflow_id: process.env.OPUS_SR_WORKFLOW_ID ?? "",
+    workflow_name: "IT Procurement Workflow (simulated)",
+    inputs: {
+      [cfg.srInput]: { type: "json_string", display_name: "Output JSON", variable_name: cfg.srInput, value: srJson },
+      [cfg.caseInput]: { type: "str", display_name: "Case ID", variable_name: cfg.caseInput, value: caseId },
+    },
+    callback: { url: `sim://callback/${executionId}`, token: Math.random().toString(36).slice(2), token_header: "X-Opus-Callback-Token" },
+    expected_output_schema: { [cfg.output]: { type: "json_string", display_name: "Response JSON", variable_name: cfg.output, is_nullable: false } },
+  };
+}
+
+/** Simulated mode only: the HOD round-1 dispatch Opus sends once the AI review node has run. */
+export async function simulateHodTaskDispatch(requestId: string): Promise<string[]> {
+  if (opusMode() === "live") return [];
+  const sr = await getSR(requestId);
+  if (!sr || sr.status !== "AI_REVIEW") return [];
+  const ai = await simulatedAiResult(sr);
+  await handleTaskDispatch("WITH_HOD_R1", simDispatch("WITH_HOD_R1", requestId, JSON.stringify({ ...srCaseFields(sr), ...ai }), sr.opusCaseId));
+  return ["HOD_SR_REVIEW task dispatched"];
+}
+
+/**
+ * Simulated mode only: what the workflow does after a HOD decision. Approve → the VENDOR_SELECTION
+ * task (event). Round-1 return → the requester-revision off-platform task (spec 03), whose input is
+ * the HOD's Response JSON. Round-2 return → CASE_ENDED (cancelled); the SR is already CANCELLED.
+ */
+export async function simulateAfterHodReview(requestId: string, revisionRound: number, decision: "APPROVE" | "RETURN", hodResponse: string) {
+  if (opusMode() === "live") return;
+  if (decision === "RETURN" && revisionRound === 0) {
+    const sr = await getSR(requestId);
+    if (sr) await handleTaskDispatch("RETURNED_R1", simDispatch("RETURNED_R1", requestId, hodResponse, sr.opusCaseId));
+    return;
+  }
+  const events = await simulateCall("B", { requestId, decision, revisionRound });
+  for (const e of events) await handleOpusEvent(e);
+}
+
+/**
+ * Simulated mode only: after the resubmit, Opus dispatches the HOD round-2 off-platform task
+ * (spec 04), whose input is the requester revision's Response JSON.
+ */
+export async function simulateAfterRequesterRevisionR1(requestId: string, revisionResponse: string) {
+  if (opusMode() === "live") return;
+  const sr = await getSR(requestId);
+  if (sr) await handleTaskDispatch("WITH_HOD_R2", simDispatch("WITH_HOD_R2", requestId, revisionResponse, sr.opusCaseId));
+}

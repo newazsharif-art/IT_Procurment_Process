@@ -75,7 +75,7 @@ export async function requesterDashboard(user: DemoUser) {
       sr: s,
       title: `${s.requestId} · ${srTitle(s)}`,
       subtitle: s.status === "RETURNED" ? `Returned by ${s.lastReturnBy ?? s.hodName} · ${fmtDateTime(s.lastReturnAt)}` : `Draft saved ${fmtDateTime(s.updatedAt || s.createdAt)}`,
-      chips: s.status === "RETURNED" ? [{ label: "Returned, revise", tone: "warning" as const }, { label: "Last round", tone: "neutral" as const }] : [{ label: "Draft", tone: "neutral" as const }],
+      chips: s.status === "RETURNED" ? [{ label: "Returned to requester · Round 1", tone: "warning" as const }, { label: "Last round", tone: "neutral" as const }] : [{ label: "Draft", tone: "neutral" as const }],
       action: s.status === "RETURNED" ? { label: "Revise", href: `/requester/requests/${s.requestId}/revise` } : { label: "Continue", href: `/requester/new?draft=${s.requestId}` },
       since: s.taskCreatedAt || s.updatedAt,
     }))
@@ -93,6 +93,10 @@ export async function hodSRs(user: DemoUser) {
 export function aiChip(s: ServiceRequest): { label: string; tone: "success" | "tertiary" | "neutral" } {
   if (s.revisionRound >= 1) return { label: "Revision · not re-checked", tone: "neutral" };
   if (!s.aiReviewedAt) return { label: "AI check pending", tone: "neutral" };
+  // Spec 02: the AI verdict sent with the HOD round-1 task.
+  if (s.aiDecision === "PASSED") return { label: "AI: Passed", tone: "success" };
+  if (s.aiDecision === "RETURN") return { label: "AI suggests: Return", tone: "tertiary" };
+  if (s.aiReviewStatus === false) return { label: "AI review did not complete", tone: "neutral" };
   return s.aiIssueCount ? { label: `AI: ${s.aiIssueCount} note${s.aiIssueCount > 1 ? "s" : ""}`, tone: "tertiary" } : { label: "AI: no issues", tone: "success" };
 }
 

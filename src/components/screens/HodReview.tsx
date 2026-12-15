@@ -26,6 +26,8 @@ function AiPanel({ sr }: { sr: ServiceRequest }) {
       )}
       {!sr.aiReviewedAt ? (
         <Typography variant="body2">The AI agent hasn't finished checking this request yet.</Typography>
+      ) : sr.aiDecision !== undefined ? (
+        <AiVerdict sr={sr} />
       ) : (
         <Stack gap={1.5}>
           <Stack direction="row" gap={1} alignItems="center">
@@ -64,6 +66,27 @@ function AiPanel({ sr }: { sr: ServiceRequest }) {
   );
 }
 
+/** Spec 02: the AI review result sent with the Opus HOD round-1 task. */
+function AiVerdict({ sr }: { sr: ServiceRequest }) {
+  const chip =
+    sr.aiReviewStatus === false ? { label: "AI review did not complete", tone: "neutral" as const, icon: "error" }
+    : sr.aiDecision === "PASSED" ? { label: "AI: Passed", tone: "success" as const, icon: "check_circle" }
+    : sr.aiDecision === "RETURN" ? { label: "AI suggests: Return", tone: "tertiary" as const, icon: "undo" }
+    : { label: "No suggestion", tone: "neutral" as const, icon: "help" };
+  return (
+    <Stack gap={1.5}>
+      <Box><ToneChip label={chip.label} tone={chip.tone} icon={chip.icon} /></Box>
+      {sr.aiReviewStatus === false && <Typography variant="body2">The AI agent couldn't complete its review. Check the request yourself.</Typography>}
+      {sr.aiComment && (
+        <Box sx={{ borderLeft: "3px solid currentColor", pl: 1.5 }}>
+          <Typography variant="caption" sx={{ opacity: 0.85 }}>AI agent's comment</Typography>
+          <Typography variant="body2" sx={{ whiteSpace: "pre-line" }}>{sr.aiComment.replace(/ (?=\d+\) )/g, "\n")}</Typography>
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
 function ChangesPanel({ sr }: { sr: ServiceRequest }) {
   const prev = sr.previousVersion;
   if (!prev || !sr.changedFields) return null;
@@ -87,10 +110,11 @@ function ChangesPanel({ sr }: { sr: ServiceRequest }) {
   );
 }
 
-export default function HodReview({ sr, activity }: { sr: ServiceRequest; activity: ActivityData[] }) {
+/** `taskOpen`: Opus's HOD task for this SR's round is open (both rounds need it to send the decision back, specs 02 and 04). */
+export default function HodReview({ sr, activity, taskOpen }: { sr: ServiceRequest; activity: ActivityData[]; taskOpen: boolean }) {
   const router = useRouter();
   const round2 = sr.revisionRound >= 1;
-  const canDecide = sr.status === "WITH_HOD";
+  const canDecide = sr.status === "WITH_HOD" && taskOpen;
   const [comment, setComment] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<string | null>(null);
@@ -117,7 +141,7 @@ export default function HodReview({ sr, activity }: { sr: ServiceRequest; activi
       <PageHeader
         back={{ href: "/hod/approvals", label: "Approvals" }}
         title={`${sr.requestId} · ${sr.hardwareType} × ${sr.quantity}`}
-        chips={canDecide ? <ToneChip label={round2 ? "Round 2 of 2 · final" : "Round 1 of 2"} tone={round2 ? "warning" : "secondary"} size="medium" /> : <StatusChip status={sr.status} role="hod" size="medium" />}
+        chips={canDecide ? <ToneChip label={round2 ? "Round 2 of 2 · final" : "Round 1 of 2"} tone={round2 ? "warning" : "secondary"} size="medium" /> : <StatusChip status={sr.status} role="hod" size="medium" round={sr.revisionRound} />}
         subtitle={`From ${sr.requesterName}, ${sr.departmentName} · submitted ${fmtDateTime(sr.submittedAt)}`}
       />
       <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(0, 2fr)", gap: 3, alignItems: "start" }}>
@@ -154,7 +178,11 @@ export default function HodReview({ sr, activity }: { sr: ServiceRequest; activi
               </Stack>
             </SectionCard>
           ) : (
-            <InfoNote>This request isn't waiting for your decision. Status: {sr.status.replaceAll("_", " ").toLowerCase()}.</InfoNote>
+            <InfoNote>
+              {sr.status === "WITH_HOD"
+                ? "Opus hasn't opened the approval task for this request yet. Refresh in a moment."
+                : `This request isn't waiting for your decision. Status: ${sr.status.replaceAll("_", " ").toLowerCase()}.`}
+            </InfoNote>
           )}
         </Stack>
       </Box>

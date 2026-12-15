@@ -14,7 +14,8 @@ const LABELS: Record<K, string> = {
 };
 const LONG: K[] = ["description", "justification", "requestedFor"];
 
-export default function ReviseForm({ sr, hardware, minDate }: { sr: ServiceRequest; hardware: HardwareCatalogue[]; minDate: string }) {
+/** `taskOpen`: Opus's requester-revision task is open; resubmitting completes it (spec 03). */
+export default function ReviseForm({ sr, hardware, minDate, taskOpen }: { sr: ServiceRequest; hardware: HardwareCatalogue[]; minDate: string; taskOpen: boolean }) {
   const router = useRouter();
   const t = useTheme().palette.m3;
   const orig: Record<K, string> = {
@@ -95,9 +96,10 @@ export default function ReviseForm({ sr, hardware, minDate }: { sr: ServiceReque
               <TextField label="Justification" required multiline minRows={3} value={f.justification} onChange={set("justification")} sx={changedSx("justification")} error={!!errors.justification} helperText={helper("justification", "Why the items are needed")} />
             </Stack>
           </SectionCard>
+          {!taskOpen && <InfoNote>Opus hasn't opened the revision task yet. Refresh in a moment.</InfoNote>}
           <Stack direction="row" justifyContent="flex-end" gap={1.5}>
             <Button variant="text" href={`/requester/requests/${sr.requestId}`}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={busy} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Icon name="send" size={18} />}>Resubmit to HOD</Button>
+            <Button type="submit" variant="contained" disabled={busy || !taskOpen} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Icon name="send" size={18} />}>Resubmit to HOD</Button>
           </Stack>
         </Stack>
         <Stack gap={2} sx={{ position: "sticky", top: 88 }}>

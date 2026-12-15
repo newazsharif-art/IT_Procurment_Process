@@ -4,11 +4,12 @@
  * All emails use .example domains.
  */
 import type {
-  Activity, ActorType, CompanyReference, HardwareCatalogue, Person, PurchaseOrder, QuoteOption, Rfq,
+  Activity, ActorType, CompanyReference, HardwareCatalogue, OpusTask, Person, PurchaseOrder, QuoteOption, Rfq,
   RfqVendor, ServiceRequest, TaskType, Vendor, VendorCategory, VendorChoice, SrStatus,
 } from "../types";
 import { draftPo, generateAiReview, generateVendorQuotes, rfqVendorFrom, scoreQuotes, type RawQuote } from "../opus/generators";
 import { estimate } from "../rules";
+import { srCaseFields } from "../opus/fields";
 
 const t = (s: string) => `${s.replace(" ", "T")}:00+08:00`;
 
@@ -142,7 +143,27 @@ export interface SeedBundle {
   options: QuoteOption[];
   choices: VendorChoice[];
   pos: PurchaseOrder[];
+  /** Open off-platform tasks (specs 02, 03, 04), with simulated sim:// callbacks */
+  opusTasks: OpusTask[];
   seq: { sr: number; po: number; rfq: number };
+}
+
+/**
+ * A seeded off-platform task, as Opus would have dispatched it: HOD approval round 1 (spec 02) for
+ * WITH_HOD round 1; requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON;
+ * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON.
+ */
+function seedTask(s: ServiceRequest): OpusTask {
+  const srJson: Record<string, unknown> = { ...srCaseFields(s), aiReviewStatus: s.aiReviewStatus, aiDecision: s.aiDecision, aiComment: s.aiComment };
+  const revision = s.status === "RETURNED";
+  const round2 = s.revisionRound >= 1;
+  if (revision || round2) Object.assign(srJson, { hodReviewStatus: false, commentToRequestorR1: s.lastReturnComment ?? "" });
+  if (round2) Object.assign(srJson, { status: "RESUBMITTED", revisionRound: 1, changedFields: s.changedFields ?? "", resubmittedAt: s.resubmittedAt ?? "" });
+  return {
+    requestId: s.requestId, executionId: s.openTaskId, taskType: revision ? "REQUESTER_REVISION" : "HOD_SR_REVIEW", revisionRound: round2 ? 1 : 0,
+    callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
+    srInput: JSON.stringify(srJson), receivedAt: s.taskCreatedAt,
+  };
 }
 
 export function buildSeed(): SeedBundle {
@@ -275,7 +296,9 @@ export function buildSeed(): SeedBundle {
       justification: "One wireless mouse for each team member, plus 4 spares. The current wired mice cannot reach the new sit-stand desks.",
       lastReturnBy: "Daniel Lim", lastReturnAt: t("2026-12-14 16:45"),
       lastReturnComment: "Ten mice for a team of six? Please request one per person, or explain why you need the spares.",
-      ...task("task-81c2", "REQUESTER_REVISION", "2026-12-14 16:45"),
+      ...task("sim-exec-1031", "REQUESTER_REVISION", "2026-12-14 16:45"),
+      aiReviewedAt: t("2026-12-11 09:25"), aiReviewStatus: true, aiDecision: "RETURN",
+      aiComment: "You asked for 10 × Wireless mouse for 6 people. Please request one per person, or explain why you need a different number.",
     });
     srs.push(s);
     front(s, "2026-12-11 09:20");
@@ -479,7 +502,9 @@ export function buildSeed(): SeedBundle {
       requestedFor: "hafiz.ismail@company.example", submittedAt: t("2026-12-15 09:00"), neededBy: "2027-01-20",
       description: "32 GB RAM needed for running local Kubernetes clusters.",
       justification: "Hafiz is taking over the platform engineering role and needs a workstation-class laptop to run local test clusters.",
-      ...task("task-a0b1", "HOD_SR_REVIEW", "2026-12-15 09:05"),
+      ...task("sim-exec-1044", "HOD_SR_REVIEW", "2026-12-15 09:05"),
+      aiReviewedAt: t("2026-12-15 09:05"), aiReviewStatus: true, aiDecision: "PASSED",
+      aiComment: "No anomalies found. The request is complete and consistent with procurement requirements.",
     });
     srs.push(s);
     front(s, "2026-12-15 09:00");
@@ -517,7 +542,9 @@ export function buildSeed(): SeedBundle {
       aiChecksPassed: "Cost centre IT-1300 matches the IT Service Desk.\nDaniel Lim is the requester's HOD.",
       aiNotes: "Price: the RM 300 placeholder is about 25% above the current average for this item (about RM 240).\nQuantity: 2 of the 8 agents received headsets in September (SR-0987).",
       aiSuggestion: "Approve for 6 headsets, or return the request and ask why all 8 agents need new ones.",
-      ...task("task-7f3a", "HOD_SR_REVIEW", "2026-12-15 08:10"),
+      ...task("sim-exec-1046", "HOD_SR_REVIEW", "2026-12-15 08:10"),
+      aiReviewStatus: true, aiDecision: "RETURN",
+      aiComment: "1) You asked for 8 × Wireless headset, but 2 of the 8 agents received headsets in September (SR-0987); please request 6, or explain why all 8 need new ones. 2) The RM 300 unit price is about 25% above the recent average for this item (about RM 240); please check the estimate.",
     }, "farid.hassan@company.example");
     srs.push(s);
     front(s, "2026-12-15 08:05");
@@ -578,7 +605,8 @@ export function buildSeed(): SeedBundle {
     justification: "",
   }));
 
-  return { srs, activities, rfqs, rfqVendors, options, choices, pos, seq: { sr: 1050, po: 41, rfq: 0 } };
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1).map(seedTask);
+  return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1050, po: 41, rfq: 0 } };
 }
 
 function addMin(hhmm: string, mins: number) {

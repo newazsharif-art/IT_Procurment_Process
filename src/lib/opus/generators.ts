@@ -211,6 +211,33 @@ export function generateAiReview(sr: ServiceRequest, opts: { recentAverage?: num
   };
 }
 
+/**
+ * The AI review node's verdict (spec 02, 3.3): PASSED unless there is a blocking anomaly.
+ * Quantity vs recipients and the wrong approver are blocking; other notes are not.
+ */
+export function generateAiDecision(sr: ServiceRequest, opts: { recentAverage?: number; hodIsRequesterHod: boolean }) {
+  const blocking: string[] = [];
+  const other: string[] = [];
+  const emails = sr.requestedFor.split(",").map((s) => s.trim()).filter(Boolean);
+  if (emails.length !== sr.quantity) {
+    blocking.push(`You asked for ${sr.quantity} × ${sr.hardwareType} for ${emails.length} ${emails.length === 1 ? "person" : "people"}. Please request one per person, or explain why you need a different number.`);
+  }
+  if (!opts.hodIsRequesterHod) blocking.push(`${sr.hodName} is not recorded as your head of department. Please choose your own HOD as the approver.`);
+  if (opts.recentAverage && sr.placeholderUnitPrice > opts.recentAverage * 1.1) {
+    const pct = Math.round(((sr.placeholderUnitPrice - opts.recentAverage) / opts.recentAverage) * 100);
+    other.push(`The RM ${sr.placeholderUnitPrice} unit price is about ${pct}% above the recent average for this item (about RM ${opts.recentAverage}); please check the estimate.`);
+  }
+  if (sr.justification.trim().length < 40) other.push("The justification is short. Please explain the business need in more detail.");
+  const all = [...blocking, ...other];
+  const list = all.length === 1 ? all[0]! : all.map((x, i) => `${i + 1}) ${x}`).join(" ");
+  const aiDecision = blocking.length ? ("RETURN" as const) : ("PASSED" as const);
+  const aiComment =
+    all.length === 0 ? "No anomalies found. The request is complete and consistent with procurement requirements."
+    : aiDecision === "PASSED" ? `Passed with notes: ${list}`
+    : list;
+  return { aiReviewStatus: true, aiDecision, aiComment };
+}
+
 /** AI-drafted PO from the chosen quote option (PO_DRAFTED simulation). */
 export function draftPo(
   poId: string,

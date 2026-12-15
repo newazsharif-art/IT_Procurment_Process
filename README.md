@@ -32,7 +32,7 @@ See [`.env.example`](./.env.example). All are optional locally.
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob. When set, a copy of each approved PO PDF is stored in Blob. PDFs are always streamed to the browser on download. |
 | `OPUS_BASE_URL`, `OPUS_API_KEY` | Opus API. When `OPUS_BASE_URL` is set, calls A–I are POSTed to Opus (live mode). |
 | `OPUS_CASE_API_URL` | Opus Case API base for call A (new SR): `POST /case`, then `POST /case/{caseId}/execute`. Defaults to `https://operator.opus.com/api/v1`. |
-| `OPUS_SR_WORKFLOW_ID` | Opus workflow whose case is started on submit (`6c9f4664-f48d-43cc-b95e-1423c25ce6c3`). Required in live mode. See `specs/01-spec-newSR.md`. |
+| `OPUS_SR_WORKFLOW_ID` | Opus workflow whose case is started on submit (`61aa9914-c838-46ad-87ce-e499747e0e0d`, "IT Procurement Workflow"). Required in live mode. See `specs/01-spec-newSR.md`. |
 | `OPUS_EVENTS_API_KEY` | Shared key Opus must send to `POST /api/opus/events` in the `x-api-key` header (or `Authorization: Bearer`). Required in production; optional in dev. |
 | `DEMO_RESET_SECRET` | Secret for `POST /api/demo/reset`. Defaults to `demo-reset` outside production. |
 
@@ -54,6 +54,10 @@ curl -X POST http://localhost:3000/api/opus/events \
   -H 'content-type: application/json' -H 'x-api-key: <OPUS_EVENTS_API_KEY>' \
   -d '{"eventId":"evt-0110","eventType":"REMINDER_SENT","requestId":"SR-1042","rfqId":"RFQ-1042-1","occurredAt":"2026-12-17T09:00:00+08:00","vendorIds":"V-100478","vendorNames":"Kinta IT Solutions"}'
 ```
+
+## Opus off-platform tasks
+
+`POST /api/opus/tasks?taskType=<type>` receives Opus off-platform task dispatches (same `x-api-key` as `/api/opus/events`). The `taskType` query parameter names the task: `WITH_HOD_R1`, the HOD round-1 review (`specs/02-spec-approveServiceRequestR1.md`), `RETURNED_R1`, the requester's revision after a round-1 return (`specs/03-spec-reviseServiceRequestR1.md`, completed on resubmit with the full revised SR), and `WITH_HOD_R2`, the HOD round-2 review (`specs/04-spec-approveServiceRequestR2.md`, Response JSON `workflow_output_13g3m8h3q` = the revised SR + `hodReviewStatusR2` + `commentToRequestorR2`; a round-2 return cancels the SR). For `WITH_HOD_R1`: the SR moves to **Waiting for HOD approval · Round 1**, and the HOD's decision is sent back on the task's callback in its "Response JSON" output `workflow_output_smtuumcbw` (the SR JSON + `hodReviewStatus` + `commentToRequestorR1`). The callback token is kept in `opustask:{requestId}`, never on the SR. In simulated mode the dispatch is generated after submit (or by *Run AI review* on SR-1049), and callbacks use `sim://` URLs that are logged, not sent.
 
 ## Reset and seed
 

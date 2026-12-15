@@ -24,7 +24,7 @@ export default function RequestDetailView({ sr, activity, poId, simulated, justS
       <PageHeader
         back={{ href: "/requester/requests", label: "My requests" }}
         title={`${sr.requestId} · ${sr.hardwareType} × ${sr.quantity}`}
-        chips={<StatusChip status={sr.status} role="requester" size="medium" />}
+        chips={<StatusChip status={sr.status} role="requester" size="medium" round={sr.revisionRound} />}
         subtitle={sr.submittedAt ? `Submitted ${fmtDateTime(sr.submittedAt)}` : "Not submitted yet"}
         actions={
           <>

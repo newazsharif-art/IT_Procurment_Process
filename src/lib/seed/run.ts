@@ -30,6 +30,7 @@ export async function resetAndSeed(kv: KV): Promise<{ deleted: number; written: 
     ops.push({ op: "set", key: `po:${p.poId}`, value: j(p) });
     ops.push({ op: "set", key: `sr:${p.requestId}:po`, value: p.poId });
   }
+  for (const t of seed.opusTasks) ops.push({ op: "set", key: `opustask:${t.requestId}`, value: j(t) });
   ops.push({ op: "set", key: "seq:sr", value: String(seed.seq.sr) });
   ops.push({ op: "set", key: "seq:po", value: String(seed.seq.po) });
   ops.push({ op: "set", key: "seq:rfq", value: String(seed.seq.rfq) });

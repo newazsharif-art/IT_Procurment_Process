@@ -48,7 +48,7 @@ export const REQUESTER_LABEL: Record<SrStatus, string> = {
   DRAFT: "Draft",
   AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
-  RETURNED: "Returned, revise",
+  RETURNED: "Returned to requester · Round 1",
   SELECT_VENDORS: "With IT Procurement",
   WAITING_FOR_QUOTES: "Waiting for quotes",
   SCORING: "Waiting for quotes",
@@ -66,7 +66,7 @@ export const STAFF_LABEL: Record<SrStatus, string> = {
   DRAFT: "Draft",
   AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
-  RETURNED: "Returned",
+  RETURNED: "Returned to requester · Round 1",
   SELECT_VENDORS: "Select vendors",
   WAITING_FOR_QUOTES: "Waiting for quotes",
   SCORING: "AI scoring",
@@ -99,7 +99,14 @@ export function statusTone(s: SrStatus): ChipTone {
   }
 }
 
-export function statusLabel(s: SrStatus, role: Role): string {
+/** Label for WITH_HOD in round 1 (revisionRound 0), spec 02 section 4. RETURNED only happens in round 1. */
+export const WITH_HOD_R1_LABEL = "Waiting for HOD approval · Round 1";
+/** Label for WITH_HOD in round 2 (revisionRound 1), spec 04 section 4. */
+export const WITH_HOD_R2_LABEL = "Waiting for HOD approval · Round 2";
+
+export function statusLabel(s: SrStatus, role: Role, revisionRound?: number): string {
+  if (s === "WITH_HOD" && revisionRound === 0) return WITH_HOD_R1_LABEL;
+  if (s === "WITH_HOD" && revisionRound === 1) return WITH_HOD_R2_LABEL;
   return role === "requester" ? REQUESTER_LABEL[s] : STAFF_LABEL[s];
 }
 
