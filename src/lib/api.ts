@@ -37,3 +37,18 @@ export function safeEqual(a: string, b: string) {
   for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
+
+/**
+ * Shared key Opus sends to /api/opus/events and /api/opus/tasks (OPUS_EVENTS_API_KEY), in the
+ * "x-api-key" header or as "Authorization: Bearer <key>". Returns an error response, or null if allowed.
+ */
+export function checkOpusKey(req: Request): Response | null {
+  const expected = process.env.OPUS_EVENTS_API_KEY;
+  const given = req.headers.get("x-api-key") ?? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+  if (expected) {
+    if (!safeEqual(given, expected)) return json({ error: "Invalid API key" }, 401);
+  } else if (process.env.NODE_ENV === "production") {
+    return json({ error: "OPUS_EVENTS_API_KEY is not configured" }, 503);
+  }
+  return null;
+}

@@ -76,6 +76,8 @@ Opus does the automated work: AI review of the request, RFQ emails, reminders, r
  Vercel Blob                         POST /api/opus/events
                                      (AI review, RFQ sent, quote received,
                                       reminder sent, scores, PO draft, tasks)
+                                     POST /api/opus/tasks?taskType=…
+                                     (off-platform tasks: HOD approval)
 ```
 
 **Deployment notes:**
@@ -84,8 +86,8 @@ Opus does the automated work: AI review of the request, RFQ emails, reminders, r
   - `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or the `UPSTASH_REDIS_*` names), added by the Marketplace integration
   - `BLOB_READ_WRITE_TOKEN`
   - `OPUS_BASE_URL` and `OPUS_API_KEY` for calls to Opus
-  - `OPUS_EVENTS_API_KEY`, which Opus must send to `/api/opus/events`
-- **Vercel Deployment Protection must not block `/api/opus/events`.** Either leave the deployment public and rely on the demo login plus the API key on that route, or use Vercel's "Protection Bypass for Automation" secret in Opus's calls.
+  - `OPUS_EVENTS_API_KEY`, which Opus must send to `/api/opus/events` and `/api/opus/tasks`
+- **Vercel Deployment Protection must not block `/api/opus/events` or `/api/opus/tasks`.** Either leave the deployment public and rely on the demo login plus the API key on that route, or use Vercel's "Protection Bypass for Automation" secret in Opus's calls.
 - **No local files.** The function file system is temporary, so nothing is written to disk. PDFs go to Vercel Blob, or are streamed straight to the browser.
 - **Fast handlers.** Every handler finishes quickly; long work (scoring, drafting) happens in Opus, not in the portal.
 
@@ -138,8 +140,8 @@ The portal stores one `status` per service request (SR).
 |---|---|---|---|
 | `DRAFT` | Saved, not submitted | Draft | Requester |
 | `AI_REVIEW` | Submitted; Opus case started, AI agent checking | AI agent checks | Opus |
-| `WITH_HOD` | Waiting for HOD (round 1 or 2) | With HOD | HOD |
-| `RETURNED` | HOD returned it in round 1 | Returned, revise | Requester |
+| `WITH_HOD` | Waiting for HOD (round 1 or 2) | Round 1: Waiting for HOD approval · Round 1. Round 2: With HOD | HOD |
+| `RETURNED` | HOD returned it in round 1 | Returned to requester · Round 1 | Requester |
 | `SELECT_VENDORS` | HOD approved; IT Procurement to choose vendors | With IT Procurement | IT Procurement |
 | `WAITING_FOR_QUOTES` | RFQ sent; collecting replies | Waiting for quotes | Opus and vendors |
 | `SCORING` | RFQ closed; AI agent scoring | Waiting for quotes | Opus |
@@ -152,6 +154,10 @@ The portal stores one `status` per service request (SR).
 | `CANCELLED` | Returned twice by the HOD, or PO cancelled in second review | Cancelled | — |
 
 `revisionRound` is 0 for the first HOD review and 1 after the requester resubmits.
+
+Round-1 labels ("Waiting for HOD approval · Round 1", "Returned to requester · Round 1") are the same
+for every role, staff included (`specs/02-spec-approveServiceRequestR1.md` section 4). The status
+codes do not change; the round comes from `revisionRound`.
 
 ## 6. Layout, navigation and design system
 
@@ -343,6 +349,10 @@ Form in three sections, with a side panel.
 - Title "SR-1046 · Wireless headset × 8", chip "Round 1 of 2" (or "Round 2 of 2 · final").
 - **Request** panel: the same read-only fields as R3.
 - **AI agent suggestion** panel (tertiary colour):
+  - **Round 1** (`specs/02-spec-approveServiceRequestR1.md` 5.2): the AI verdict sent with the Opus task, as a
+    chip ("AI: Passed", "AI suggests: Return", or "No suggestion"), the AI agent's comment (`aiComment`),
+    and "AI review did not complete" when `aiReviewStatus` is false. The items below apply to SRs reviewed
+    before spec 02.
   - completeness result ("All 11 fields are complete.")
   - checks that passed (cost centre matches department; the approver is the requester's HOD)
   - notes, e.g. price compared with recent purchases, overlap with earlier requests
@@ -353,7 +363,9 @@ Form in three sections, with a side panel.
   - **Comment to requester**. Required when returning.
   - Hint: "Returning sends it to [requester] for one revision." In round 2: "Returning it again cancels the request."
   - Buttons: **Return to requester** (in round 2, labelled **Return and cancel**) and **Approve**.
-- Decisions complete the Opus HOD task (call B).
+- Decisions complete the Opus HOD task: in round 1 through the off-platform task's callback (call B,
+  spec 02), so the SR moves only once Opus accepts; in round 2 through call B below.
+- In round 1 the buttons show only while the Opus task is open (`opustask:{requestId}` exists).
 
 ### H3 · Revise PO
 
@@ -510,6 +522,7 @@ Redis is used because this is a demo: there are only dozens of records, nothing 
 | `ref:people` | Hash | `email` → person JSON (name, role, department, HOD) |
 | `seq:sr`, `seq:po`, `seq:rfq` | String (counter) | `INCR` for new ids (`SR-1050`, `PO-DEMO-0043`) |
 | `evt:{eventId}` | String, `SET NX` with 7-day TTL | Marks an Opus event as processed, for idempotency |
+| `opustask:{requestId}` | String (JSON) | The SR's open Opus off-platform task: `executionId`, callback URL, token and token header, and the SR JSON as received. Deleted when the task is completed. Server-side only; never sent to the browser (`specs/02-spec-approveServiceRequestR1.md` 3.5) |
 
 **Rules:**
 
@@ -576,6 +589,8 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
   - each call includes `requestId` and, for tasks, `opusTaskId`.
 - **Opus → portal:**
   - Opus's External Service node calls `POST /api/opus/events` with an `eventType`;
+  - an Opus off-platform task calls `POST /api/opus/tasks?taskType=…` with its dispatch, and the portal
+    completes it through the task's callback (`specs/02-spec-approveServiceRequestR1.md`);
   - the portal checks a shared API key;
   - `eventId` makes the calls idempotent.
 - Empty optional values are sent as `""`, never left out.
@@ -585,7 +600,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 | Call | When | Opus side |
 |---|---|---|
 | A | Submit request (R1) | Initiate an Opus case, then execute it (see `specs/01-spec-newSR.md`) |
-| B | HOD decision on SR (H2) | Complete task `HOD_SR_REVIEW` |
+| B | HOD decision on SR (H2) | Round 1: complete the off-platform task through its callback (see `specs/02-spec-approveServiceRequestR1.md`). Round 2: complete task `HOD_SR_REVIEW` |
 | C | Requester resubmits (R4) | Complete task `REQUESTER_REVISION` |
 | D | Send RFQ (P2) | Complete task `VENDOR_SELECTION` |
 | E | Close RFQ now (P3) | Close RFQ and start scoring |
@@ -626,6 +641,13 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 ```
 
 **B · HOD decision on SR** (`decision`: `APPROVE` or `RETURN`; a `RETURN` with `revisionRound` 1 cancels the SR)
+
+**Round 1** (`specs/02-spec-approveServiceRequestR1.md` section 6): `POST {callback.url}` with the
+callback token header, body `{ "output_data": { "workflow_output_smtuumcbw": "<JSON string>" }, "status": "success" }`.
+The JSON string is the SR JSON exactly as Opus sent it, plus `hodReviewStatus` (true = approved) and
+`commentToRequestorR1`. This is not flat JSON: it follows the Opus off-platform task callback format.
+
+**Round 2** (unchanged until a later spec):
 
 ```json
 {
@@ -788,9 +810,16 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 
 ### 10.3 Opus → portal events (`POST /api/opus/events`)
 
+**HOD round 1 is not an event.** Opus calls `POST /api/opus/tasks?taskType=WITH_HOD_R1` with its
+off-platform task dispatch, which carries the AI result (`aiReviewStatus`, `aiDecision`, `aiComment`)
+and moves the SR from `AI_REVIEW` to `WITH_HOD` (`specs/02-spec-approveServiceRequestR1.md` section 3).
+`TASK_CREATED (HOD_SR_REVIEW)` is accepted only for round 2 (`revisionRound` 1): for round 1 it is
+rejected with 409, because the SR would have no Opus task to complete. `AI_REVIEW_COMPLETED` is still
+accepted (it only stores AI fields) but no longer used by the round-1 flow.
+
 | eventType | Sent when | Portal effect |
 |---|---|---|
-| `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR | Store AI result; activity entry |
+| `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR (not used since spec 02) | Store AI result; activity entry |
 | `TASK_CREATED` | Opus waits for a person | Store `opusTaskId` and `taskType`; set status; item appears in that person's pending list |
 | `RFQ_SENT` | RFQ emails sent | Status `WAITING_FOR_QUOTES`; activity |
 | `QUOTE_RECEIVED` | A vendor reply is read from the mailbox | Update RFQ tracker |
@@ -804,7 +833,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 
 | taskType | Status |
 |---|---|
-| `HOD_SR_REVIEW` | `WITH_HOD` |
+| `HOD_SR_REVIEW` | `WITH_HOD` (round 2 only; round 1 comes from the off-platform task) |
 | `REQUESTER_REVISION` | `RETURNED` |
 | `VENDOR_SELECTION` | `SELECT_VENDORS` |
 | `VENDOR_CHOICE` | `SCORES_READY` |

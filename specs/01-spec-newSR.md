@@ -27,7 +27,7 @@ Add to `.env.example`, Vercel (Production, Preview, Development) and local `.env
 # Opus Case API (call A). Defaults to https://operator.opus.com/api/v1 when unset.
 OPUS_CASE_API_URL=https://operator.opus.com/api/v1
 # Opus workflow whose case is started when a new service request is submitted (call A)
-OPUS_SR_WORKFLOW_ID=6c9f4664-f48d-43cc-b95e-1423c25ce6c3
+OPUS_SR_WORKFLOW_ID=61aa9914-c838-46ad-87ce-e499747e0e0d
 ```
 
 - Both are read only on the server (`src/lib/opus/client.ts`), never exposed with `NEXT_PUBLIC_`.
@@ -86,7 +86,7 @@ latest active version.
 
 ```json
 {
-  "workflowId": "6c9f4664-f48d-43cc-b95e-1423c25ce6c3",
+  "workflowId": "61aa9914-c838-46ad-87ce-e499747e0e0d",
   "title": "SR-1042 · 27-inch monitor × 5",
   "description": "New IT service request SR-1042 from Aisyah Rahman"
 }
@@ -113,7 +113,7 @@ The case id goes in the **URL path** (URL-encoded), not in the body. The body ha
 | Variable Object field | Required | Notes |
 |---|---|---|
 | `value` | yes | the input value |
-| `type` | yes | one of `str`, `float`, `bool`, `date`, `file`, `array`, `array_files`, `object` |
+| `type` | yes | the input's declared type in the workflow. The Case API docs list `str`, `float`, `bool`, `date`, `file`, `array`, `array_files`, `object`; the SR workflow declares the fields input as `json_string` (see below) |
 | `displayName` | no, but sent | the input's name in the Opus UI (Opus warns that omitting it may cause display glitches) |
 | `typeDefinition` | no | not sent |
 
@@ -121,16 +121,21 @@ Two workflow inputs are sent:
 
 | Opus input (`payload` key) | `type` | `value` | `displayName` |
 |---|---|---|---|
-| `workflow_input_d7vg9o0mh` | `object` | All SR fields as one JSON object (section 4) | as defined in the workflow (§9) |
-| `workflow_input_jqbe3hpl4` | `str` | The `caseId` returned by step 3 | as defined in the workflow (§9) |
+| `workflow_input_d7vg9o0mh` | `json_string` | All SR fields as one JSON object (section 4), **serialised as a string** with `JSON.stringify` | `Procurement Request Body` |
+| `workflow_input_jqbe3hpl4` | `str` | The `caseId` returned by step 3 | `Case ID` |
+
+Types and display names are those of the workflow's Input node ("IT Procurement Workflow"
+`61aa9914-c838-46ad-87ce-e499747e0e0d` v279, read through the Opus MCP on 2026-12-15).
+`workflow_input_d7vg9o0mh` is a `json_string`: its `value` is a **string** holding the JSON, not a
+nested object. The AI review node reads it as "Input JSON" (`json_string`).
 
 ```json
 {
   "payload": {
     "workflow_input_d7vg9o0mh": {
-      "value": { "requestId": "SR-1042", "...": "see section 4" },
-      "type": "object",
-      "displayName": "Service request"
+      "value": "{\"requestId\":\"SR-1042\", … see section 4 …}",
+      "type": "json_string",
+      "displayName": "Procurement Request Body"
     },
     "workflow_input_jqbe3hpl4": {
       "value": "0f6b2c1e-…",
@@ -165,12 +170,14 @@ Only after a successful execute:
   (`REQUESTER_LABEL` and `STAFF_LABEL` in `src/lib/rules.ts`, and section 5.1 of the main spec).
   Chip colour stays the same.
 
-The SR then waits for Opus to send `AI_REVIEW_COMPLETED` and `TASK_CREATED (HOD_SR_REVIEW)` to
-`POST /api/opus/events` (unchanged, main spec 10.3).
+The SR then waits for Opus's HOD round-1 off-platform task, which arrives at
+`POST /api/opus/tasks?taskType=WITH_HOD_R1` with the AI result (`specs/02-spec-approveServiceRequestR1.md`).
+(Before spec 02 it waited for `AI_REVIEW_COMPLETED` and `TASK_CREATED (HOD_SR_REVIEW)` events.)
 
 ## 4. Fields JSON (`workflow_input_d7vg9o0mh` value)
 
-Same keys and types as today's call A payload, sent as one JSON object:
+Same keys and types as today's call A payload, as one JSON object. It is sent as a **string**
+(`JSON.stringify(fields)`, type `json_string`); shown here before serialising:
 
 ```json
 {
@@ -236,8 +243,8 @@ Rules (unchanged from main spec 10.1):
 
 - No HTTP calls to Opus.
 - Initiate returns a generated case id `sim-case-{requestId digits}-{4 random hex}`.
-- Execute is recorded with the exact body of section 3.2, then the simulator emits
-  `AI_REVIEW_COMPLETED` and `TASK_CREATED (HOD_SR_REVIEW)` as it does today.
+- Execute is recorded with the exact body of section 3.2, then the simulator sends the HOD round-1
+  off-platform task dispatch through the same handler as `POST /api/opus/tasks` (spec 02, section 7).
 - Outbound log shows two entries: `A1 · Initiate case` and `A2 · Execute case`, each with the path
   it would call (`POST /case`, `POST /case/{caseId}/execute`).
 
@@ -248,10 +255,12 @@ Rules (unchanged from main spec 10.1):
   - `initiateCase(requestId, title, description): Promise<string>` → `POST /case`.
   - `executeCase(caseId, fields): Promise<void>` → `POST /case/{encodeURIComponent(caseId)}/execute`
     with `{ payload }`; checks `success === true`.
+  - `workflow_input_d7vg9o0mh` = `{ value: JSON.stringify(flatten(fields)), type: "json_string", displayName: "Procurement Request Body" }`.
   - Case API requests send only `x-service-key` and `content-type`.
   - Keep `callOpus` and `OPUS_BASE_URL` for calls B–I (unchanged).
 - `CallId` / `CALL_NAMES`: replace `A` with `A1` "Initiate case" and `A2` "Execute case".
-- The two input names and their `displayName`s are constants in `client.ts`.
+- The two input names, their types and their `displayName`s are constants in `client.ts`
+  (`INPUT_SR_FIELDS_DISPLAY = "Procurement Request Body"`).
 - `workflow.ts saveRequest(submit=true)`: save the SR as `DRAFT` first, then
   initiate → persist `opusCaseId` → execute → set `AI_REVIEW`. Remove the fake
   `case-${id.slice(3)}` id. Return `opusCaseId` in the response.
@@ -262,9 +271,9 @@ Rules (unchanged from main spec 10.1):
 ## 8. Acceptance criteria
 
 1. With live Opus configured, submitting a valid request calls `POST https://operator.opus.com/api/v1/case` once with
-   `workflowId` `6c9f4664-f48d-43cc-b95e-1423c25ce6c3`, and creates exactly one case.
+   `workflowId` `61aa9914-c838-46ad-87ce-e499747e0e0d`, and creates exactly one case.
 2. It then calls `POST https://operator.opus.com/api/v1/case/{caseId}/execute` with a `payload` holding all section 4
-   fields as an `object` in `workflow_input_d7vg9o0mh` and the case id as a `str` in `workflow_input_jqbe3hpl4`.
+   fields as a `json_string` (the JSON serialised to a string) in `workflow_input_d7vg9o0mh` and the case id as a `str` in `workflow_input_jqbe3hpl4`.
 3. Both calls send `x-service-key` and no other auth header.
 4. The SR stores that case id in `opusCaseId`, and its status shows **AI agent checks** to requester,
    HOD and IT Procurement.
@@ -280,11 +289,13 @@ Answered by the Opus docs: endpoints, auth header, `caseId` field, execute body 
 
 Still open (check in the workflow's input node, or with `GET /workflow/{workflowId}`):
 
-1. The workflow `6c9f4664-f48d-43cc-b95e-1423c25ce6c3` was not visible to the current API key in its three
-   workspaces (Central, My Workspace, Opus Delivery Pod). Confirm the workflow id and that the
-   portal's key can run it.
-2. Confirm the input variable names `workflow_input_d7vg9o0mh` and `workflow_input_jqbe3hpl4`.
-3. Declared type of `workflow_input_d7vg9o0mh`: `object` (assumed) or `str` (then send
-   `JSON.stringify(fields)` with `type: "str"`). Send its `typeDefinition` if the workflow requires it.
-4. `displayName` of both inputs (`"Service request"` and `"Case ID"` are placeholders).
+1. ~~Workflow id~~ Decided 2026-12-15: `61aa9914-c838-46ad-87ce-e499747e0e0d` ("IT Procurement
+   Workflow", workspace "Opus Delivery Pod"), replacing `6c9f4664-…`, which no workspace showed.
+2. ~~Input variable names~~ Confirmed in the workflow: `workflow_input_d7vg9o0mh` and
+   `workflow_input_jqbe3hpl4`.
+3. ~~Declared type of `workflow_input_d7vg9o0mh`~~ Decided 2026-12-15: `json_string` (the workflow's
+   declared type), value `JSON.stringify(fields)`. `json_string` is not in the Case API docs' type list,
+   so check the first live execute: if Opus rejects it, the fallback is `type: "str"` with the same
+   string value.
+4. ~~`displayName`s~~ Confirmed in the workflow: `"Procurement Request Body"` and `"Case ID"`.
 5. Calls B–I: real Opus endpoints are still unknown; they stay on `OPUS_BASE_URL` placeholders.

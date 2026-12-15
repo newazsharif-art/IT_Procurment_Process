@@ -100,8 +100,9 @@ const DEFAULT_CASE_API_URL = "https://operator.opus.com/api/v1";
 export const INPUT_SR_FIELDS = "workflow_input_d7vg9o0mh";
 /** Opus workflow input that receives the case id returned by initiate. */
 export const INPUT_CASE_ID = "workflow_input_jqbe3hpl4";
-// Display names of the two inputs in the Opus UI: placeholders until confirmed (spec 01, section 9).
-const INPUT_SR_FIELDS_DISPLAY = "Service request";
+// Types and display names of the two inputs, as declared on the workflow's Input node (spec 01, 3.2).
+const INPUT_SR_FIELDS_TYPE = "json_string";
+const INPUT_SR_FIELDS_DISPLAY = "Procurement Request Body";
 const INPUT_CASE_ID_DISPLAY = "Case ID";
 const OPUS_TIMEOUT_MS = 15_000;
 
@@ -184,12 +185,12 @@ export async function initiateCase(requestId: string, title: string, description
   });
 }
 
-/** A2 · POST /case/{caseId}/execute: all SR fields (object) + the case id (str) as the workflow inputs. */
+/** A2 · POST /case/{caseId}/execute: all SR fields (one JSON string) + the case id (str) as the workflow inputs. */
 export async function executeCase(caseId: string, fields: Record<string, unknown>): Promise<void> {
   const { apiKey } = caseConfig();
   const body = {
     payload: {
-      [INPUT_SR_FIELDS]: { value: flatten(fields), type: "object", displayName: INPUT_SR_FIELDS_DISPLAY },
+      [INPUT_SR_FIELDS]: { value: JSON.stringify(flatten(fields)), type: INPUT_SR_FIELDS_TYPE, displayName: INPUT_SR_FIELDS_DISPLAY },
       [INPUT_CASE_ID]: { value: caseId, type: "str", displayName: INPUT_CASE_ID_DISPLAY },
     },
   };
@@ -212,9 +213,72 @@ export async function executeCase(caseId: string, fields: Record<string, unknown
   });
 }
 
-/** Simulated mode only: the AI review + HOD task events Opus sends after a case starts. */
-export async function simulateCaseStarted(requestId: string): Promise<void> {
-  if (opusMode() === "live") return;
-  const events = await simulateCall("A2", { requestId });
-  for (const e of events) await handleOpusEvent(e);
+/* ------------------------------------------------------------------ */
+/* Off-platform task callback (specs/02-spec-approveServiceRequestR1.md) */
+/* https://developer.opus.com/tasks/off-platform-task                  */
+/* ------------------------------------------------------------------ */
+
+/** Host Opus callbacks must point at: the host of OPUS_CASE_API_URL (default operator.opus.com). */
+export function opusHost(): string {
+  return new URL(caseApiBase()).host;
+}
+
+/**
+ * A failed task callback.
+ * - gone: 401/404, the token is spent or Opus no longer waits for this task.
+ * - config: 422, the task does not declare the output sent.
+ * - call: any other failure; the same callback may be retried.
+ */
+export class OpusCallbackError extends Error {
+  constructor(public kind: "gone" | "config" | "call", message: string) { super(message); }
+}
+
+export interface TaskCallback {
+  url: string;
+  token: string;
+  tokenHeader: string;
+}
+
+/**
+ * Complete an off-platform task: POST { output_data, status: "success" } to its callback URL
+ * with the token in the header Opus named. Values in output_data are bare (not { value, type }).
+ * sim:// callbacks (simulated mode and seed data) are recorded, never sent.
+ * The outbound log never holds the token.
+ */
+export async function completeOffPlatformTask(
+  call: CallId, name: string, cb: TaskCallback, outputData: Record<string, string>,
+): Promise<{ simulated: boolean }> {
+  const body = { output_data: outputData, status: "success" };
+  const u = new URL(cb.url);
+  const path = `POST ${u.protocol === "sim:" ? cb.url : u.pathname}`;
+  if (u.protocol === "sim:") {
+    await recordOutbound({ call, name, at: nowIso(), simulated: true, path, payload: body, result: "Simulated Opus: task completed" });
+    return { simulated: true };
+  }
+  let result = "";
+  try {
+    let res: Response;
+    try {
+      res = await fetch(cb.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", [cb.tokenHeader]: cb.token },
+        body: JSON.stringify(body),
+        cache: "no-store",
+        signal: AbortSignal.timeout(OPUS_TIMEOUT_MS),
+      });
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      throw new OpusCallbackError("call", timedOut ? `timed out after ${OPUS_TIMEOUT_MS / 1000}s` : `network error: ${e instanceof Error ? e.message : e}`);
+    }
+    result = `HTTP ${res.status}`;
+    if (res.status === 401 || res.status === 404) throw new OpusCallbackError("gone", `task callback: HTTP ${res.status}`);
+    if (res.status === 422) throw new OpusCallbackError("config", "task callback: HTTP 422 (output not declared on the task)");
+    if (!res.ok) throw new OpusCallbackError("call", `task callback: HTTP ${res.status}`);
+    return { simulated: false };
+  } catch (e) {
+    result = e instanceof Error ? e.message : "failed";
+    throw e;
+  } finally {
+    await recordOutbound({ call, name, at: nowIso(), simulated: false, path, payload: body, result });
+  }
 }

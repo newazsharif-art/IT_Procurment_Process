@@ -8,7 +8,7 @@ import type { OpusEvent, ServiceRequest } from "../types";
 import {
   getChoice, getCompanies, getHardware, getPeople, getRfqBundle, getSR, getVendorPriority, getVendors, nextSeq,
 } from "../repo";
-import { draftPo, generateAiReview, generateVendorQuotes, scoreQuotes, type RawQuote } from "./generators";
+import { draftPo, generateAiDecision, generateVendorQuotes, scoreQuotes, type RawQuote } from "./generators";
 import { nowIso } from "../format";
 import type { CallId } from "./client";
 
@@ -30,14 +30,17 @@ function taskEvent(sr: ServiceRequest, taskType: string, assigneeName: string, a
 
 const RECENT_AVERAGE: Record<string, number> = { "Wireless headset": 240, "27-inch monitor": 860, "Webcam (1080p)": 210 };
 
-async function aiReviewEvents(sr: ServiceRequest): Promise<OpusEvent[]> {
+/**
+ * The AI review node's result (aiReviewStatus, aiDecision, aiComment), as Opus sends it inside the
+ * HOD round-1 off-platform task (spec 02). The dispatch itself is built in tasks.ts.
+ */
+export async function simulatedAiResult(sr: ServiceRequest) {
   const people = await getPeople();
   const requester = people.find((p) => p.email === sr.requesterEmail);
-  const r = generateAiReview(sr, {
+  return generateAiDecision(sr, {
     recentAverage: RECENT_AVERAGE[sr.hardwareType],
     hodIsRequesterHod: !requester || requester.hodEmail === sr.hodEmail,
   });
-  return [ev(sr, "AI_REVIEW_COMPLETED", r), taskEvent(sr, "HOD_SR_REVIEW", sr.hodName, sr.hodEmail, 0)];
 }
 
 async function priorityFn(sr: ServiceRequest) {
@@ -133,7 +136,8 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
   const sr = await getSR(String(payload.requestId));
   if (!sr) return [];
   switch (call) {
-    case "A2": return aiReviewEvents(sr);
+    // A2: Opus answers a started case with the HOD off-platform task, not an event (tasks.ts).
+    case "A2": return [];
     case "B":
       if (payload.decision === "APPROVE") return [taskEvent(sr, "VENDOR_SELECTION", ITP.name, ITP.email)];
       if (Number(payload.revisionRound) >= 1) return [ev(sr, "CASE_ENDED", { outcome: "CANCELLED", reason: "Returned twice by the HOD" })];
@@ -186,7 +190,7 @@ export async function simulateAction(srId: string, action: SimAction): Promise<O
     return allReplied ? [event, ...(await scoringEvents(sr, { reason: "ALL_REPLIED" }, event))] : [event];
   }
   switch (sr.status) {
-    case "AI_REVIEW": return aiReviewEvents(sr);
+    // AI_REVIEW is advanced by simulateHodTaskDispatch (tasks.ts), from the demo/simulate route.
     case "SCORING": return scoringEvents(sr, null);
     case "PO_DRAFTING": return poDraftEvents(sr);
   }

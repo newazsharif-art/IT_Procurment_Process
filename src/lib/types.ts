@@ -25,6 +25,25 @@ export type TaskType =
   | "PO_HOD_REVISION"
   | "PO_SECOND_REVIEW";
 
+export type AiDecision = "PASSED" | "RETURN" | "";
+
+/**
+ * An open Opus off-platform task (key opustask:{requestId}, spec 02 section 3.5).
+ * Holds the callback token: never send this record to the browser or the outbound log.
+ */
+export interface OpusTask {
+  requestId: string;
+  executionId: string;
+  taskType: TaskType;
+  revisionRound: number;
+  callbackUrl: string;
+  callbackToken: string;
+  callbackTokenHeader: string;
+  /** The SR JSON exactly as Opus sent it */
+  srInput: string;
+  receivedAt: string;
+}
+
 export type ActorType = "PERSON" | "OPUS" | "OPUS_SCHEDULER" | "AI_AGENT";
 
 export interface ServiceRequest {
@@ -61,6 +80,10 @@ export interface ServiceRequest {
   aiNotes: string;
   aiSuggestion: string;
   aiReviewedAt: string;
+  /** AI result carried by the HOD round-1 off-platform task (spec 02) */
+  aiReviewStatus?: boolean;
+  aiDecision?: AiDecision;
+  aiComment?: string;
   opusCaseId: string;
   openTaskId: string;
   openTaskType: TaskType | "";

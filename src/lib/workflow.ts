@@ -6,10 +6,12 @@ import "server-only";
 import type { Activity, PurchaseOrder, RfqVendor, ServiceRequest, Vendor } from "./types";
 import type { DemoUser } from "./session";
 import {
-  choiceOp, getHardware, getPeople, getPO, getRfqBundle, getRfqId, getSR, getVendorPriority, getVendors, nextSeq,
-  poOps, rfqOps, writeSR,
+  choiceOp, getHardware, getOpusTask, getPeople, getPO, getRfqBundle, getRfqId, getSR, getVendorPriority, getVendors, nextSeq,
+  opusTaskOps, poOps, rfqOps, writeSR,
 } from "./repo";
-import { callOpus, executeCase, initiateCase, OpusCaseError, simulateCaseStarted } from "./opus/client";
+import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
+import { completeHodReviewR1, simulateAfterHodReviewR1, simulateHodTaskDispatch } from "./opus/tasks";
+import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, CHOICE_REASONS, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
 import { rfqVendorFrom } from "./opus/generators";
@@ -143,16 +145,7 @@ async function submitToOpus(user: DemoUser, draft: ServiceRequest, isNew: boolea
     }
     // 3. Execute the case with all SR fields + the case id.
     const now = nowIso();
-    await executeCase(sr.opusCaseId, {
-      requestId: id, opusCaseId: sr.opusCaseId, submittedAt: now, status: "SUBMITTED", revisionRound: 0,
-      requesterName: sr.requesterName, requesterEmail: sr.requesterEmail, country: sr.country,
-      businessUnit: sr.businessUnit, companyName: sr.companyName, departmentName: sr.departmentName,
-      costCentre: sr.costCentre, requestType: sr.requestType, hardwareType: sr.hardwareType,
-      placeholderUnitPrice: sr.placeholderUnitPrice, currency: "MYR", quantity: sr.quantity,
-      estimatedTotal: sr.estimatedTotal, requestedFor: sr.requestedFor, description: sr.description,
-      deliveryAddress: sr.deliveryAddress, neededBy: sr.neededBy, hodName: sr.hodName, hodEmail: sr.hodEmail,
-      justification: sr.justification,
-    });
+    await executeCase(sr.opusCaseId, srCaseFields(sr, now));
     // 4. Case started: the SR is now with the Opus AI agent.
     sr = { ...sr, status: "AI_REVIEW", submittedAt: now, updatedAt: now };
     await writeSR(sr, [
@@ -169,7 +162,8 @@ async function submitToOpus(user: DemoUser, draft: ServiceRequest, isNew: boolea
     }
     throw new ApiError(502, "We couldn't submit to Opus. Your request is saved as a draft; try again.", undefined, { requestId: id });
   }
-  await simulateCaseStarted(id);
+  // Simulated mode: the AI review runs and Opus dispatches the HOD round-1 task (spec 02).
+  await simulateHodTaskDispatch(id);
   return { requestId: id, status: "AI_REVIEW" as const, opusCaseId: sr.opusCaseId };
 }
 
@@ -184,6 +178,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
   if (decision !== "APPROVE" && decision !== "RETURN") throw new ApiError(422, "Unknown decision");
   comment = (comment ?? "").trim();
   if (decision === "RETURN" && !comment) throw new ApiError(422, "A comment is required when returning a request", { comment: "Tell the requester what to change" });
+  if (sr.revisionRound === 0) return hodDecisionR1(user, sr, decision, comment);
   const now = nowIso();
   const taskId = sr.openTaskId;
   const next: ServiceRequest = { ...sr, openTaskId: "", openTaskType: "", updatedAt: now };
@@ -206,6 +201,40 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
     opusTaskId: taskId, taskType: "HOD_SR_REVIEW", requestId: srId, revisionRound: sr.revisionRound, decision,
     comment, decidedBy: user.name, decidedByEmail: user.email, decidedAt: now,
   });
+  return { requestId: srId, status: next.status };
+}
+
+/**
+ * Round 1 (specs/02-spec-approveServiceRequestR1.md): complete the Opus off-platform task first,
+ * so the SR only moves when Opus has accepted the decision.
+ */
+async function hodDecisionR1(user: DemoUser, sr: ServiceRequest, decision: "APPROVE" | "RETURN", comment: string) {
+  const srId = sr.requestId;
+  const task = await getOpusTask(srId);
+  if (!task) throw new ApiError(409, `${srId} is not waiting for your review`);
+  const now = nowIso();
+  try {
+    await completeHodReviewR1(task, decision, comment);
+  } catch (e) {
+    if (!(e instanceof OpusCallbackError)) throw e;
+    console.error(`Opus task callback for ${srId} failed: ${e.message}`);
+    if (e.kind === "gone") throw new ApiError(409, "Opus is no longer waiting for this decision. Refresh the page.");
+    if (e.kind === "config") throw new ApiError(500, "Opus task is not configured for this decision. Contact the administrator.");
+    throw new ApiError(502, "We couldn't send your decision to Opus. Try again.");
+  }
+  const next: ServiceRequest = { ...sr, openTaskId: "", openTaskType: "", updatedAt: now };
+  let activity: Activity;
+  if (decision === "APPROVE") {
+    next.status = "SELECT_VENDORS";
+    next.hodApprovedAt = now;
+    activity = act(sr, user.name, `Approved by ${user.name}`, comment, now);
+  } else {
+    next.status = "RETURNED";
+    Object.assign(next, { lastReturnComment: comment, lastReturnBy: user.name, lastReturnAt: now });
+    activity = act(sr, user.name, `Returned by ${user.name}`, comment, now);
+  }
+  await writeSR(next, [activity], [opusTaskOps.del(srId)]);
+  await simulateAfterHodReviewR1(srId, decision);
   return { requestId: srId, status: next.status };
 }
 

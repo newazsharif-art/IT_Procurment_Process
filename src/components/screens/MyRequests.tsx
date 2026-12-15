@@ -6,7 +6,7 @@ import { LinkButton, PageHeader, RefreshButton, SectionCard } from "../ui";
 import StatusChip from "../StatusChip";
 import type { SrStatus } from "@/lib/types";
 
-export interface MyRow { id: string; item: string; qty: number; submitted: string; status: SrStatus; nextStep: string; href: string }
+export interface MyRow { id: string; item: string; qty: number; submitted: string; status: SrStatus; round: number; nextStep: string; href: string }
 
 export default function MyRequests({ rows, filters, current, banner }: {
   rows: MyRow[];
@@ -67,7 +67,7 @@ export default function MyRequests({ rows, filters, current, banner }: {
                   </TableCell>
                   <TableCell align="right">{r.qty}</TableCell>
                   <TableCell>{r.submitted}</TableCell>
-                  <TableCell><StatusChip status={r.status} role="requester" /></TableCell>
+                  <TableCell><StatusChip status={r.status} role="requester" round={r.round} /></TableCell>
                   <TableCell><Typography variant="body2">{r.nextStep}</Typography></TableCell>
                   <TableCell align="right">
                     <Button component={Link} href={r.href} size="small" endIcon={<Icon name="chevron_right" size={18} />} aria-label={`Open ${r.id}`}>Open</Button>

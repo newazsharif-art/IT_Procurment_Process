@@ -3,7 +3,7 @@ import { getKV, type WriteOp } from "./store/kv";
 import { resetAndSeed } from "./seed/run";
 import { srIndexOps } from "./repo-keys";
 import type {
-  Activity, CompanyReference, HardwareCatalogue, OutboundCall, Person, PurchaseOrder, QuoteOption, Rfq,
+  Activity, CompanyReference, HardwareCatalogue, OpusTask, OutboundCall, Person, PurchaseOrder, QuoteOption, Rfq,
   RfqVendor, ServiceRequest, Vendor, VendorChoice,
 } from "./types";
 
@@ -172,6 +172,18 @@ export const poOps = (p: PurchaseOrder): WriteOp[] => [
   { op: "set", key: `po:${p.poId}`, value: j(p) },
   { op: "set", key: `sr:${p.requestId}:po`, value: p.poId },
 ];
+
+/* ---------------- Opus off-platform tasks (spec 02) ---------------- */
+
+/** The open off-platform task of an SR, with its callback. Server-side only. */
+export async function getOpusTask(srId: string): Promise<OpusTask | null> {
+  return parse<OpusTask>(await (await kv()).get(`opustask:${srId}`));
+}
+
+export const opusTaskOps = {
+  set: (t: OpusTask): WriteOp => ({ op: "set", key: `opustask:${t.requestId}`, value: j(t) }),
+  del: (srId: string): WriteOp => ({ op: "del", key: `opustask:${srId}` }),
+};
 
 /* ---------------- Opus outbound log and event idempotency ---------------- */
 

@@ -16,6 +16,7 @@ export default async function MyRequestsPage({ searchParams }: { searchParams: P
       qty: s.quantity,
       submitted: s.submittedAt ? fmtDate(s.submittedAt) : "Not submitted",
       status: s.status,
+      round: s.revisionRound,
       nextStep: await requesterNextStep(s),
       href: s.status === "DRAFT" ? `/requester/new?draft=${s.requestId}` : `/requester/requests/${s.requestId}`,
     })),
