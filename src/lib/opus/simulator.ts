@@ -143,7 +143,9 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
       if (Number(payload.revisionRound) >= 1) return [ev(sr, "CASE_ENDED", { outcome: "CANCELLED", reason: "Returned twice by the HOD" })];
       // Round-1 return: Opus dispatches the RETURNED_R1 off-platform task (tasks.ts, spec 03), not an event.
       return [];
-    case "C": return [taskEvent(sr, "HOD_SR_REVIEW", sr.hodName, sr.hodEmail, 1)];
+    // C: the requester revision is completed through its off-platform task; Opus answers with the
+    // WITH_HOD_R2 dispatch (tasks.ts, spec 04), not an event.
+    case "C": return [];
     case "D":
       return [ev(sr, "RFQ_SENT", {
         rfqId: String(payload.rfqId), vendorIds: String(payload.vendorIds), vendorNames: String(payload.vendorNames),

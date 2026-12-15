@@ -143,21 +143,24 @@ export interface SeedBundle {
   options: QuoteOption[];
   choices: VendorChoice[];
   pos: PurchaseOrder[];
-  /** Open HOD round-1 off-platform tasks (spec 02), with simulated sim:// callbacks */
+  /** Open off-platform tasks (specs 02, 03, 04), with simulated sim:// callbacks */
   opusTasks: OpusTask[];
   seq: { sr: number; po: number; rfq: number };
 }
 
 /**
- * A seeded round-1 off-platform task, as Opus would have dispatched it: HOD approval (spec 02) for
- * WITH_HOD, requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON.
+ * A seeded off-platform task, as Opus would have dispatched it: HOD approval round 1 (spec 02) for
+ * WITH_HOD round 1; requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON;
+ * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON.
  */
-function seedTaskR1(s: ServiceRequest): OpusTask {
+function seedTask(s: ServiceRequest): OpusTask {
   const srJson: Record<string, unknown> = { ...srCaseFields(s), aiReviewStatus: s.aiReviewStatus, aiDecision: s.aiDecision, aiComment: s.aiComment };
   const revision = s.status === "RETURNED";
-  if (revision) Object.assign(srJson, { hodReviewStatus: false, commentToRequestorR1: s.lastReturnComment ?? "" });
+  const round2 = s.revisionRound >= 1;
+  if (revision || round2) Object.assign(srJson, { hodReviewStatus: false, commentToRequestorR1: s.lastReturnComment ?? "" });
+  if (round2) Object.assign(srJson, { status: "RESUBMITTED", revisionRound: 1, changedFields: s.changedFields ?? "", resubmittedAt: s.resubmittedAt ?? "" });
   return {
-    requestId: s.requestId, executionId: s.openTaskId, taskType: revision ? "REQUESTER_REVISION" : "HOD_SR_REVIEW", revisionRound: 0,
+    requestId: s.requestId, executionId: s.openTaskId, taskType: revision ? "REQUESTER_REVISION" : "HOD_SR_REVIEW", revisionRound: round2 ? 1 : 0,
     callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
     srInput: JSON.stringify(srJson), receivedAt: s.taskCreatedAt,
   };
@@ -602,7 +605,7 @@ export function buildSeed(): SeedBundle {
     justification: "",
   }));
 
-  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0).map(seedTaskR1);
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1).map(seedTask);
   return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1050, po: 41, rfq: 0 } };
 }
 

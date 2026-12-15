@@ -58,14 +58,11 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
   const sr = await getSR(String(e.requestId));
   if (!sr) throw new EventError(`Unknown requestId ${e.requestId}`, 404);
 
-  // HOD round 1 arrives as an off-platform task (POST /api/opus/tasks, spec 02), not as TASK_CREATED:
-  // accepting it here would leave the SR WITH_HOD with no Opus task to complete. Checked before the
-  // event is marked processed, so a rejected event is not later treated as a duplicate.
+  // HOD approval (both rounds) arrives as an off-platform task (POST /api/opus/tasks, specs 02 and 04),
+  // not as TASK_CREATED: accepting it here would leave the SR WITH_HOD with no Opus task to complete.
+  // Checked before the event is marked processed, so a rejected event is not later treated as a duplicate.
   if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "HOD_SR_REVIEW") {
-    const round = e.revisionRound !== undefined && e.revisionRound !== "" ? num(e, "revisionRound") : sr.revisionRound;
-    if (round === 0) {
-      throw new EventError("HOD round 1 is an off-platform task: send it to POST /api/opus/tasks?taskType=WITH_HOD_R1", 409);
-    }
+    throw new EventError("HOD approval is an off-platform task: send it to POST /api/opus/tasks?taskType=WITH_HOD_R1 or WITH_HOD_R2", 409);
   }
   // Spec 03: the requester revision (only after a round-1 return) is an off-platform task too.
   if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "REQUESTER_REVISION") {

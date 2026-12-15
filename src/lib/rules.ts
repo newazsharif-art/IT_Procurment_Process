@@ -101,9 +101,12 @@ export function statusTone(s: SrStatus): ChipTone {
 
 /** Label for WITH_HOD in round 1 (revisionRound 0), spec 02 section 4. RETURNED only happens in round 1. */
 export const WITH_HOD_R1_LABEL = "Waiting for HOD approval · Round 1";
+/** Label for WITH_HOD in round 2 (revisionRound 1), spec 04 section 4. */
+export const WITH_HOD_R2_LABEL = "Waiting for HOD approval · Round 2";
 
 export function statusLabel(s: SrStatus, role: Role, revisionRound?: number): string {
   if (s === "WITH_HOD" && revisionRound === 0) return WITH_HOD_R1_LABEL;
+  if (s === "WITH_HOD" && revisionRound === 1) return WITH_HOD_R2_LABEL;
   return role === "requester" ? REQUESTER_LABEL[s] : STAFF_LABEL[s];
 }
 

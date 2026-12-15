@@ -24,9 +24,8 @@ When the HOD returns a request in round 1, the Opus workflow reaches the off-pla
 4. once Opus accepts, moves the SR to **With HOD**, round 2 (`WITH_HOD`, `revisionRound` 1).
 
 This replaces call C (placeholder `POST {OPUS_BASE_URL}/tasks/{id}/complete`) and the
-`TASK_CREATED (REQUESTER_REVISION)` event. The HOD round-2 approval that follows is out of scope: it
-keeps today's behaviour (`TASK_CREATED (HOD_SR_REVIEW)` with `revisionRound` 1, then call B) until a
-later spec.
+`TASK_CREATED (REQUESTER_REVISION)` event. The HOD round-2 approval that follows is covered by
+`specs/04-spec-approveServiceRequestR2.md` (off-platform task `WITH_HOD_R2`).
 
 ## 2. Flow
 
@@ -165,8 +164,8 @@ content-type: application/json
 
 - After the HOD returns in round 1, the simulator sends a `RETURNED_R1` dispatch (inputs as in 3.2,
   `sim://` callback) through the same handler, instead of `TASK_CREATED (REQUESTER_REVISION)`.
-- After resubmit, the callback is logged, not sent; then the simulator emits
-  `TASK_CREATED (HOD_SR_REVIEW)` with `revisionRound` 1, as today, to open round 2.
+- After resubmit, the callback is logged, not sent; then the simulator sends the `WITH_HOD_R2`
+  off-platform task dispatch (spec 04, section 7), with the revision's Response JSON as input.
 - `TASK_CREATED (REQUESTER_REVISION)` sent to `/api/opus/events` is rejected with 409, like round-1
   `HOD_SR_REVIEW` in spec 02.
 - Seed: SR-1031 (returned in round 1) gets an `opustask:SR-1031` record with a `sim://` callback, so
@@ -197,7 +196,7 @@ content-type: application/json
 | Output `workflow_output_x626gthil` "Response JSON" (`json_string`) | Done (was `workflow_output_vq8z9k298`) |
 | Make the node an off-platform task | Done in v320 (handler `human_task`); Opus reports the handler as `inactive`: check it is activated in the Builder |
 | Webhook URL `https://it-procurement-portal.vercel.app/api/opus/tasks?taskType=RETURNED_R1`, `POST`, header `x-api-key: {OPUS_EVENTS_API_KEY}`, expected output `workflow_output_x626gthil` | Not visible in v320 (2026-12-15 23:57 MYT): the Opus MCP returns no off-platform settings for this node, while HOD Round 1 shows its webhook. Save/activate in the Builder and re-check |
-| Map "Response JSON" into "Approve Procurement Request - Round 2" (no handler or inputs yet) | Next spec |
+| Map "Response JSON" into "Approve Procurement Request - Round 2" | Done (v353, `workflow_input_oia910jgk`; spec 04) |
 
 ## 10. Open questions
 
@@ -205,8 +204,8 @@ Answered 2026-12-15:
 
 1. **Round-1 HOD keys in the revised JSON.** The revised SR keeps `hodReviewStatus: false` and
    `commentToRequestorR1` from round 1 unchanged. The round-2 HOD decision uses **round-2 keys**
-   (`hodReviewStatusR2`, and `commentToRequestorR2` if a comment is sent), so round 1's values are
+   (`hodReviewStatusR2` and `commentToRequestorR2`, always sent), so round 1's values are
    never overwritten. The round-2 "Route Path Checker" must read `hodReviewStatusR2`, not
-   `hodReviewStatus`. Exact names are fixed in the round-2 spec.
+   `hodReviewStatus`. Fixed in `specs/04-spec-approveServiceRequestR2.md`, section 6.
 
 No questions are open.

@@ -110,11 +110,11 @@ function ChangesPanel({ sr }: { sr: ServiceRequest }) {
   );
 }
 
-/** `taskOpen`: Opus's HOD task for this SR is open (round 1 needs it to send the decision back, spec 02). */
+/** `taskOpen`: Opus's HOD task for this SR's round is open (both rounds need it to send the decision back, specs 02 and 04). */
 export default function HodReview({ sr, activity, taskOpen }: { sr: ServiceRequest; activity: ActivityData[]; taskOpen: boolean }) {
   const router = useRouter();
   const round2 = sr.revisionRound >= 1;
-  const canDecide = sr.status === "WITH_HOD" && (round2 || taskOpen);
+  const canDecide = sr.status === "WITH_HOD" && taskOpen;
   const [comment, setComment] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<string | null>(null);

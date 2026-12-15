@@ -11,7 +11,7 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReviewR1, completeRequesterRevisionR1, simulateAfterHodReviewR1, simulateAfterRequesterRevisionR1,
+  completeHodReview, completeRequesterRevisionR1, isHodTaskFor, simulateAfterHodReview, simulateAfterRequesterRevisionR1,
   simulateHodTaskDispatch,
 } from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
@@ -181,44 +181,14 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
   if (decision !== "APPROVE" && decision !== "RETURN") throw new ApiError(422, "Unknown decision");
   comment = (comment ?? "").trim();
   if (decision === "RETURN" && !comment) throw new ApiError(422, "A comment is required when returning a request", { comment: "Tell the requester what to change" });
-  if (sr.revisionRound === 0) return hodDecisionR1(user, sr, decision, comment);
-  const now = nowIso();
-  const taskId = sr.openTaskId;
-  const next: ServiceRequest = { ...sr, openTaskId: "", openTaskType: "", updatedAt: now };
-  let activity: Activity;
-  if (decision === "APPROVE") {
-    next.status = "SELECT_VENDORS";
-    next.hodApprovedAt = now;
-    activity = act(sr, user.name, `Approved by ${user.name}`, comment, now);
-  } else if (sr.revisionRound >= 1) {
-    next.status = "CANCELLED";
-    Object.assign(next, { lastReturnComment: comment, lastReturnBy: user.name, lastReturnAt: now });
-    activity = act(sr, user.name, `Returned again by ${user.name} · request cancelled`, comment, now);
-  } else {
-    next.status = "RETURNED";
-    Object.assign(next, { lastReturnComment: comment, lastReturnBy: user.name, lastReturnAt: now });
-    activity = act(sr, user.name, `Returned by ${user.name}`, comment, now);
-  }
-  await writeSR(next, [activity]);
-  await callOpus("B", {
-    opusTaskId: taskId, taskType: "HOD_SR_REVIEW", requestId: srId, revisionRound: sr.revisionRound, decision,
-    comment, decidedBy: user.name, decidedByEmail: user.email, decidedAt: now,
-  });
-  return { requestId: srId, status: next.status };
-}
-
-/**
- * Round 1 (specs/02-spec-approveServiceRequestR1.md): complete the Opus off-platform task first,
- * so the SR only moves when Opus has accepted the decision.
- */
-async function hodDecisionR1(user: DemoUser, sr: ServiceRequest, decision: "APPROVE" | "RETURN", comment: string) {
-  const srId = sr.requestId;
+  // Both rounds are Opus off-platform tasks (spec 02 round 1, spec 04 round 2): complete the task
+  // first, so the SR only moves when Opus has accepted the decision.
   const task = await getOpusTask(srId);
-  if (!task) throw new ApiError(409, `${srId} is not waiting for your review`);
+  if (!isHodTaskFor(task, sr)) throw new ApiError(409, `${srId} is not waiting for your review`);
   const now = nowIso();
   let hodResponse = "";
   try {
-    hodResponse = await completeHodReviewR1(task, decision, comment);
+    hodResponse = await completeHodReview(task!, decision, comment);
   } catch (e) {
     throw callbackApiError(e, srId, "decision");
   }
@@ -228,13 +198,19 @@ async function hodDecisionR1(user: DemoUser, sr: ServiceRequest, decision: "APPR
     next.status = "SELECT_VENDORS";
     next.hodApprovedAt = now;
     activity = act(sr, user.name, `Approved by ${user.name}`, comment, now);
+  } else if (sr.revisionRound >= 1) {
+    // Round 2 is the last round: a return cancels the request. The workflow's false branch ends at
+    // Output and sends the portal nothing, so the portal sets CANCELLED itself (spec 04 5.3).
+    next.status = "CANCELLED";
+    Object.assign(next, { lastReturnComment: comment, lastReturnBy: user.name, lastReturnAt: now });
+    activity = act(sr, user.name, `Returned again by ${user.name} · request cancelled`, comment, now);
   } else {
     next.status = "RETURNED";
     Object.assign(next, { lastReturnComment: comment, lastReturnBy: user.name, lastReturnAt: now });
     activity = act(sr, user.name, `Returned by ${user.name}`, comment, now);
   }
   await writeSR(next, [activity], [opusTaskOps.del(srId)]);
-  await simulateAfterHodReviewR1(srId, decision, hodResponse);
+  await simulateAfterHodReview(srId, sr.revisionRound, decision, hodResponse);
   return { requestId: srId, status: next.status };
 }
 
@@ -290,13 +266,14 @@ export async function resubmit(user: DemoUser, srId: string, input: Partial<Requ
   });
   const human = changed.map((c) => c.replace(/([A-Z])/g, " $1").toLowerCase()).join(", ");
   // Complete the Opus task first: the SR moves to round 2 only once Opus has accepted the revision.
+  let revisionResponse = "";
   try {
-    await completeRequesterRevisionR1(task, next, changed.join(", "), now);
+    revisionResponse = await completeRequesterRevisionR1(task, next, changed.join(", "), now);
   } catch (e) {
     throw callbackApiError(e, srId, "revision");
   }
   await writeSR(next, [act(sr, user.name, "Request resubmitted", `Round 2 of 2 · changed: ${human || "nothing"}`, now)], [opusTaskOps.del(srId)]);
-  await simulateAfterRequesterRevisionR1(srId);
+  await simulateAfterRequesterRevisionR1(srId, revisionResponse);
   return { requestId: srId, status: next.status };
 }
 

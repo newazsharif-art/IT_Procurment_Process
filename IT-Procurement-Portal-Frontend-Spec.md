@@ -140,7 +140,7 @@ The portal stores one `status` per service request (SR).
 |---|---|---|---|
 | `DRAFT` | Saved, not submitted | Draft | Requester |
 | `AI_REVIEW` | Submitted; Opus case started, AI agent checking | AI agent checks | Opus |
-| `WITH_HOD` | Waiting for HOD (round 1 or 2) | Round 1: Waiting for HOD approval · Round 1. Round 2: With HOD | HOD |
+| `WITH_HOD` | Waiting for HOD (round 1 or 2) | Round 1: Waiting for HOD approval · Round 1. Round 2: Waiting for HOD approval · Round 2 | HOD |
 | `RETURNED` | HOD returned it in round 1 | Returned to requester · Round 1 | Requester |
 | `SELECT_VENDORS` | HOD approved; IT Procurement to choose vendors | With IT Procurement | IT Procurement |
 | `WAITING_FOR_QUOTES` | RFQ sent; collecting replies | Waiting for quotes | Opus and vendors |
@@ -364,9 +364,11 @@ Form in three sections, with a side panel.
   - **Comment to requester**. Required when returning.
   - Hint: "Returning sends it to [requester] for one revision." In round 2: "Returning it again cancels the request."
   - Buttons: **Return to requester** (in round 2, labelled **Return and cancel**) and **Approve**.
-- Decisions complete the Opus HOD task: in round 1 through the off-platform task's callback (call B,
-  spec 02), so the SR moves only once Opus accepts; in round 2 through call B below.
-- In round 1 the buttons show only while the Opus task is open (`opustask:{requestId}` exists).
+- Decisions complete the Opus HOD task through the off-platform task's callback (call B; round 1
+  spec 02, round 2 `specs/04-spec-approveServiceRequestR2.md`), so the SR moves only once Opus accepts.
+- In both rounds the buttons show only while the Opus task for that round is open
+  (`opustask:{requestId}` exists with the SR's `revisionRound`); otherwise H2 says Opus hasn't opened
+  the approval task yet.
 
 ### H3 · Revise PO
 
@@ -601,7 +603,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 | Call | When | Opus side |
 |---|---|---|
 | A | Submit request (R1) | Initiate an Opus case, then execute it (see `specs/01-spec-newSR.md`) |
-| B | HOD decision on SR (H2) | Round 1: complete the off-platform task through its callback (see `specs/02-spec-approveServiceRequestR1.md`). Round 2: complete task `HOD_SR_REVIEW` |
+| B | HOD decision on SR (H2) | Complete the off-platform task through its callback: round 1 `specs/02-spec-approveServiceRequestR1.md`, round 2 `specs/04-spec-approveServiceRequestR2.md` |
 | C | Requester resubmits (R4) | Complete the off-platform task "Procurement Request Input Revision" through its callback (see `specs/03-spec-reviseServiceRequestR1.md`) |
 | D | Send RFQ (P2) | Complete task `VENDOR_SELECTION` |
 | E | Close RFQ now (P3) | Close RFQ and start scoring |
@@ -648,21 +650,12 @@ callback token header, body `{ "output_data": { "workflow_output_smtuumcbw": "<J
 The JSON string is the SR JSON exactly as Opus sent it, plus `hodReviewStatus` (true = approved) and
 `commentToRequestorR1`. This is not flat JSON: it follows the Opus off-platform task callback format.
 
-**Round 2** (unchanged until a later spec):
-
-```json
-{
-  "opusTaskId": "task-7f3a",
-  "taskType": "HOD_SR_REVIEW",
-  "requestId": "SR-1046",
-  "revisionRound": 0,
-  "decision": "RETURN",
-  "comment": "Two agents already have headsets from September. Please reduce the quantity to 6 or explain why they need replacements.",
-  "decidedBy": "Daniel Lim",
-  "decidedByEmail": "daniel.lim@company.example",
-  "decidedAt": "2026-12-15T10:20:00+08:00"
-}
-```
+**Round 2** (`specs/04-spec-approveServiceRequestR2.md` section 6): `POST {callback.url}` with the
+callback token header, body `{ "output_data": { "workflow_output_13g3m8h3q": "<JSON string>" }, "status": "success" }`.
+The JSON string is the revised SR JSON exactly as Opus sent it (round-1 keys `hodReviewStatus` and
+`commentToRequestorR1` unchanged), plus `hodReviewStatusR2` (true = approved, false = cancelled) and
+`commentToRequestorR2` (`""` if none). The workflow's round-2 router reads `hodReviewStatusR2`. On a
+round-2 return the portal sets `CANCELLED` itself once Opus accepts; Opus sends no `CASE_ENDED`.
 
 **C · Requester resubmits** (all editable fields are sent, changed or not)
 
@@ -817,11 +810,12 @@ below is the pre-spec-03 placeholder call, kept for reference:
 
 ### 10.3 Opus → portal events (`POST /api/opus/events`)
 
-**HOD round 1 is not an event.** Opus calls `POST /api/opus/tasks?taskType=WITH_HOD_R1` with its
-off-platform task dispatch, which carries the AI result (`aiReviewStatus`, `aiDecision`, `aiComment`)
-and moves the SR from `AI_REVIEW` to `WITH_HOD` (`specs/02-spec-approveServiceRequestR1.md` section 3).
-`TASK_CREATED (HOD_SR_REVIEW)` is accepted only for round 2 (`revisionRound` 1): for round 1 it is
-rejected with 409, because the SR would have no Opus task to complete. `AI_REVIEW_COMPLETED` is still
+**HOD approval is not an event.** For round 1 Opus calls `POST /api/opus/tasks?taskType=WITH_HOD_R1`
+with its off-platform task dispatch, which carries the AI result (`aiReviewStatus`, `aiDecision`,
+`aiComment`) and moves the SR from `AI_REVIEW` to `WITH_HOD` (`specs/02-spec-approveServiceRequestR1.md`
+section 3). For round 2 it calls `POST /api/opus/tasks?taskType=WITH_HOD_R2` after the resubmit
+(`specs/04-spec-approveServiceRequestR2.md` section 3). `TASK_CREATED (HOD_SR_REVIEW)` is rejected with
+409 for every round, because the SR would have no Opus task to complete. `AI_REVIEW_COMPLETED` is still
 accepted (it only stores AI fields) but no longer used by the round-1 flow.
 
 **The requester revision is not an event either.** After a round-1 return, Opus calls
@@ -844,7 +838,7 @@ accepted (it only stores AI fields) but no longer used by the round-1 flow.
 
 | taskType | Status |
 |---|---|
-| `HOD_SR_REVIEW` | `WITH_HOD` (round 2 only; round 1 comes from the off-platform task) |
+| `HOD_SR_REVIEW` | `WITH_HOD` (not accepted since spec 04: both rounds arrive as off-platform tasks, `WITH_HOD_R1` / `WITH_HOD_R2`) |
 | `REQUESTER_REVISION` | `RETURNED` (not accepted since spec 03: it arrives as the `RETURNED_R1` off-platform task) |
 | `VENDOR_SELECTION` | `SELECT_VENDORS` |
 | `VENDOR_CHOICE` | `SCORES_READY` |
