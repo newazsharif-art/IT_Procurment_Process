@@ -149,10 +149,12 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
     // F: the vendor choice is completed through its off-platform task; Opus answers with the
     // PO_FIRST_REVIEW dispatch (tasks.ts, spec 07), not events.
     case "F": return [];
-    // G: simulated after the PO first-review callback (simulateAfterPoReview, spec 07).
+    // G: simulated after the PO first-review callback (simulateAfterPoReview, spec 07). Send to HOD is
+    // answered with the PO_WITH_HOD dispatch (tasks.ts, spec 08), not events.
     case "G":
       if (payload.decision === "APPROVE") return [ev(sr, "CASE_ENDED", { outcome: "COMPLETED", reason: "PO approved in first review" })];
-      return [taskEvent(sr, "PO_HOD_REVISION", sr.hodName, sr.hodEmail)];
+      return [];
+    // H: simulated after the PO revision callback (simulateAfterPoRevision, spec 08).
     case "H": return [taskEvent(sr, "PO_SECOND_REVIEW", ITP.name, ITP.email)];
     case "I":
       if (payload.decision === "APPROVE") return [ev(sr, "CASE_ENDED", { outcome: "COMPLETED", reason: "PO approved in second review" })];

@@ -3,7 +3,7 @@
  * Opus echoes back in the HOD off-platform task (specs/02-spec-approveServiceRequestR1.md 3.3).
  * No "server-only": the seed script uses it too.
  */
-import type { ServiceRequest } from "../types";
+import type { PurchaseOrder, ServiceRequest } from "../types";
 
 export function srCaseFields(sr: ServiceRequest, submittedAt = sr.submittedAt): Record<string, string | number> {
   return {
@@ -36,4 +36,23 @@ export function approvedSrJson(sr: ServiceRequest): Record<string, unknown> {
     Object.assign(out, { hodReviewStatus: true, commentToRequestorR1: "" });
   }
   return out;
+}
+
+/**
+ * The first review's "Response JSON" for a PO sent to the HOD (specs/07-spec-approvePurchaseOrder.md
+ * section 6), rebuilt from the stored PO: the input of the PO revision task
+ * (specs/08-spec-revisePurchaseOrder.md section 3). Used by the seed and when the simulator has no
+ * Response JSON. The first review's edits are not known any more, so review.editedFields is [].
+ */
+export function poSentToHodJson(po: PurchaseOrder, reviewerEmail: string): Record<string, unknown> {
+  return {
+    requestId: po.requestId,
+    review: {
+      round: "FIRST", decision: "SEND_TO_HOD", comment: po.itpComment,
+      reviewedBy: { name: po.itpCommentBy, email: reviewerEmail, role: "IT Procurement" },
+      reviewedAt: po.itpCommentAt, editedFields: [],
+    },
+    // As the first review returns it: beforeHod stays null (spec 07 6.2).
+    purchaseOrder: { ...po, status: "WITH_HOD", beforeHod: null },
+  };
 }

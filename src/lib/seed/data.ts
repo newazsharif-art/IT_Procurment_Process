@@ -9,7 +9,7 @@ import type {
 } from "../types";
 import { draftPo, generateAiReview, generateVendorQuotes, rfqVendorFrom, scoreQuotes, type RawQuote } from "../opus/generators";
 import { estimate } from "../rules";
-import { approvedSrJson, srCaseFields } from "../opus/fields";
+import { approvedSrJson, poSentToHodJson, srCaseFields } from "../opus/fields";
 import { rfqEmailHtml } from "../html";
 
 const t = (s: string) => `${s.replace(" ", "T")}:00+08:00`;
@@ -156,9 +156,19 @@ export interface SeedBundle {
  * vendor selection (spec 05) for SELECT_VENDORS, whose input is the approving round's Response JSON
  * with the Email RFQ Generator's emailDraft and category; vendor choice (spec 06) for SCORES_READY,
  * whose input is the scored options of the SR's RFQ; PO first review (spec 07) for PO_FIRST_REVIEW,
- * whose input is the drafted PO.
+ * whose input is the drafted PO; PO revision (spec 08) for PO_WITH_HOD, whose input is the first
+ * review's Response JSON (Send to HOD).
  */
 function seedTask(s: ServiceRequest, rfqs: Rfq[], options: QuoteOption[], pos: PurchaseOrder[]): OpusTask {
+  if (s.status === "PO_WITH_HOD") {
+    const po = pos.find((p) => p.requestId === s.requestId)!;
+    const reviewer = PEOPLE.find((p) => p.name === po.itpCommentBy);
+    return {
+      requestId: s.requestId, executionId: s.openTaskId, taskType: "PO_HOD_REVISION", revisionRound: s.revisionRound,
+      callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
+      srInput: JSON.stringify(poSentToHodJson(po, reviewer?.email ?? "")), receivedAt: s.taskCreatedAt,
+    };
+  }
   if (s.status === "PO_FIRST_REVIEW") {
     const po = pos.find((p) => p.requestId === s.requestId)!;
     return {
@@ -407,6 +417,7 @@ export function buildSeed(): SeedBundle {
     });
     pos.push(po);
     act(s.requestId, "2026-12-15 09:10", "Priya Nair", "PERSON", "PO sent to Daniel Lim for revision", po.itpComment);
+    act(s.requestId, "2026-12-15 09:10", "Opus", "OPUS", "Sent to Daniel Lim to revise the PO");
   }
 
   /* ---------------- SR-1037 · scores ready (spec example) ---------------- */
@@ -651,7 +662,7 @@ export function buildSeed(): SeedBundle {
     act(s.requestId, "2026-12-16 10:15", "Daniel Lim", "PERSON", "Approved by Daniel Lim", "");
   }
 
-  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS" || s.status === "SCORES_READY" || s.status === "PO_FIRST_REVIEW").map((s) => seedTask(s, rfqs, options, pos));
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS" || s.status === "SCORES_READY" || s.status === "PO_FIRST_REVIEW" || s.status === "PO_WITH_HOD").map((s) => seedTask(s, rfqs, options, pos));
   return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1051, po: 41, rfq: 0 } };
 }
 

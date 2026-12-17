@@ -82,6 +82,11 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
     throw new EventError("The drafted PO arrives with the first-review off-platform task: send it to POST /api/opus/tasks?taskType=PO_FIRST_REVIEW", 409);
   }
 
+  // Spec 08: the HOD's PO revision is an off-platform task too.
+  if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "PO_HOD_REVISION") {
+    throw new EventError("The PO revision is an off-platform task: send it to POST /api/opus/tasks?taskType=PO_WITH_HOD", 409);
+  }
+
   const first = await markEventProcessed(String(e.eventId));
   if (!first) return { eventId: e.eventId, eventType: e.eventType, duplicate: true, requestId: sr.requestId, status: sr.status };
 
@@ -119,10 +124,10 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
         next.status = target;
         acts.push(activity(sr, at, "Opus", "OPUS", TASK_ACTION[type](sr, e), round));
       }
-      if (type === "PO_HOD_REVISION" || type === "PO_SECOND_REVIEW") {
+      if (type === "PO_SECOND_REVIEW") {
         const po = await getPOForSR(sr.requestId);
         if (po) {
-          const st: PurchaseOrder["status"] = type === "PO_HOD_REVISION" ? "WITH_HOD" : "SECOND_REVIEW";
+          const st: PurchaseOrder["status"] = "SECOND_REVIEW";
           if (po.status !== st && po.status !== "APPROVED" && po.status !== "CANCELLED") extra.push(...poOps({ ...po, status: st }));
         }
       }

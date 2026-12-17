@@ -8,10 +8,12 @@ import type { PurchaseOrder, ServiceRequest } from "@/lib/types";
 import { fmtDate, fmtDateTime, moneyPo } from "@/lib/format";
 import { accountAssignmentLabel } from "@/lib/rules";
 
-export default function HodPoRevision({ po, sr, minDate }: { po: PurchaseOrder; sr: ServiceRequest; minDate: string }) {
+/** `taskOpen`: Opus's "Purchase Order Revision" task is open; sending the revision completes it (spec 08). */
+export default function HodPoRevision({ po, sr, minDate, taskOpen }: { po: PurchaseOrder; sr: ServiceRequest; minDate: string; taskOpen: boolean }) {
   const router = useRouter();
   const t = useTheme().palette.m3;
-  const editable = sr.status === "PO_WITH_HOD";
+  const withHod = sr.status === "PO_WITH_HOD";
+  const editable = withHod && taskOpen;
   const [f, setF] = useState({ deliveryAddress: po.deliveryAddress, neededBy: po.neededBy, justification: po.justification, comment: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
@@ -36,8 +38,8 @@ export default function HodPoRevision({ po, sr, minDate }: { po: PurchaseOrder; 
     <>
       <PageHeader
         back={{ href: "/hod/approvals?tab=po", label: "PO revisions" }}
-        title={`${editable ? "Revise " : ""}${po.poId} · ${sr.hardwareType} × ${po.quantity}`}
-        chips={<ToneChip label={editable ? "Revision requested" : po.status === "APPROVED" ? "PO approved" : po.status === "CANCELLED" ? "PO cancelled" : "With IT Procurement"} tone={editable ? "warning" : po.status === "APPROVED" ? "success" : po.status === "CANCELLED" ? "error" : "secondary"} size="medium" />}
+        title={`${withHod ? "Revise " : ""}${po.poId} · ${sr.hardwareType} × ${po.quantity}`}
+        chips={<ToneChip label={withHod ? "Revision requested" : po.status === "APPROVED" ? "PO approved" : po.status === "CANCELLED" ? "PO cancelled" : "With IT Procurement"} tone={withHod ? "warning" : po.status === "APPROVED" ? "success" : po.status === "CANCELLED" ? "error" : "secondary"} size="medium" />}
         actions={po.status === "APPROVED" ? <LinkButton href={`/itp/po/${po.poId}/pdf`} icon="picture_as_pdf">View PO PDF</LinkButton> : undefined}
       />
       {po.itpComment && (
@@ -87,7 +89,7 @@ export default function HodPoRevision({ po, sr, minDate }: { po: PurchaseOrder; 
                 { label: "Justification", value: po.justification },
                 ...(po.hodComment ? [{ label: "Your comment", value: po.hodComment }] : []),
               ]} />
-              <InfoNote>This PO isn't waiting for your revision.</InfoNote>
+              <InfoNote>{withHod ? "Opus hasn't opened the PO revision yet. Refresh in a moment." : "This PO isn't waiting for your revision."}</InfoNote>
             </Stack>
           )}
         </SectionCard>
