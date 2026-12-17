@@ -11,10 +11,10 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReview, completePoReview, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask,
-  isHodTaskFor, isPoReviewTask, isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterPoReview,
+  completeHodReview, completePoReview, completePoRevision, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask,
+  isHodTaskFor, isPoReviewTask, isPoRevisionTask, isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterPoReview, simulateAfterPoRevision,
   simulateAfterRequesterRevisionR1, simulateAfterVendorChoice, simulateAfterVendorSelection, simulateHodTaskDispatch,
-  simulateScoringTaskDispatch, type PoReviewOutput,
+  simulateScoringTaskDispatch, type PoReviewOutput, type PoRevisionOutput,
 } from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
@@ -219,7 +219,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
 }
 
 /** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
-function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice" | "PO review"): unknown {
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice" | "PO review" | "PO revision"): unknown {
   if (!(e instanceof OpusCallbackError)) return e;
   console.error(`Opus task callback for ${srId} failed: ${e.message}`);
   if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
@@ -510,13 +510,14 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
   if (first) {
     // Complete the Opus task first: nothing changes unless Opus accepts the decision (spec 07 5.3).
     const d = decision as "APPROVE" | "SEND_TO_HOD";
+    let response: string;
     try {
-      await completePoReview(task!, poReviewOutput(user, d, comment, now, po, next), poChanges(d, po, next));
+      response = await completePoReview(task!, poReviewOutput(user, d, comment, now, po, next), poChanges(d, po, next));
     } catch (e) {
       throw callbackApiError(e, sr.requestId, "PO review");
     }
     await writeSR(srNext, [activity], [...poOps(next), opusTaskOps.del(sr.requestId)]);
-    await simulateAfterPoReview(sr.requestId, d);
+    await simulateAfterPoReview(sr.requestId, d, response);
     return { requestId: sr.requestId, poId, status: srNext.status };
   }
   await writeSR(srNext, [activity], poOps(next));
@@ -560,7 +561,7 @@ function humanFields(s: string) {
 }
 
 /* ------------------------------------------------------------------ */
-/* H3 · HOD revises PO (call H)                                        */
+/* H3 · HOD revises PO (off-platform task, spec 08)                    */
 /* ------------------------------------------------------------------ */
 
 export async function hodPoRevision(user: DemoUser, poId: string, input: { deliveryAddress: string; neededBy: string; justification: string; comment: string }) {
@@ -569,6 +570,9 @@ export async function hodPoRevision(user: DemoUser, poId: string, input: { deliv
   const sr = await getSR(po.requestId);
   if (!sr || sr.hodEmail !== user.email) throw new ApiError(404, "PO not found");
   if (sr.status !== "PO_WITH_HOD") throw new ApiError(409, `${poId} is not waiting for your revision`);
+  // Spec 08: the revision completes Opus's "Purchase Order Revision" task, so the task must be open.
+  const task = await getOpusTask(sr.requestId);
+  if (!isPoRevisionTask(task)) throw new ApiError(409, `${poId} is not waiting for your revision`);
   const errors: Record<string, string> = {};
   const deliveryAddress = (input.deliveryAddress ?? "").trim();
   const justification = (input.justification ?? "").trim();
@@ -590,12 +594,29 @@ export async function hodPoRevision(user: DemoUser, poId: string, input: { deliv
     beforeHod: { deliveryAddress: po.deliveryAddress, neededBy: po.neededBy, justification: po.justification },
     hodComment: comment, hodRevisedAt: now, hodChangedFields: changed.join(", "),
   };
+  // Complete the Opus task first: nothing changes unless Opus accepts the revision (spec 08 5.3).
+  const revision: PoRevisionOutput = {
+    round: "HOD_REVISION", decision: "SUBMIT_REVISION", comment,
+    revisedBy: { name: user.name, email: user.email, role: "HOD" },
+    revisedAt: now,
+    editedFields: changed.map((f) => ({ field: f, before: po[f as HodPoField], after: next[f as HodPoField] })),
+  };
+  const changes: Record<string, unknown> = {};
+  for (const f of changed) changes[f] = next[f as HodPoField];
+  Object.assign(changes, {
+    status: next.status, hodComment: next.hodComment, hodRevisedAt: next.hodRevisedAt,
+    hodChangedFields: next.hodChangedFields, beforeHod: next.beforeHod,
+  });
+  try {
+    await completePoRevision(task!, revision, changes as Partial<PurchaseOrder>);
+  } catch (e) {
+    throw callbackApiError(e, sr.requestId, "PO revision");
+  }
   await writeSR({ ...sr, status: "PO_SECOND_REVIEW", openTaskId: "", openTaskType: "", updatedAt: now },
     [act(sr, user.name, `PO revised by ${user.name}`, [comment, changed.length ? `Changed: ${humanFields(changed.join(","))}` : "No field changes"].filter(Boolean).join(" · "), now)],
-    poOps(next));
-  await callOpus("H", {
-    opusTaskId: sr.openTaskId, taskType: "PO_HOD_REVISION", requestId: sr.requestId, poId, deliveryAddress, neededBy,
-    justification, comment, changedFields: changed.join(", "), revisedBy: user.name, revisedAt: now,
-  });
+    [...poOps(next), opusTaskOps.del(sr.requestId)]);
+  await simulateAfterPoRevision(sr.requestId);
   return { requestId: sr.requestId, poId, status: "PO_SECOND_REVIEW" };
 }
+
+type HodPoField = "deliveryAddress" | "neededBy" | "justification";

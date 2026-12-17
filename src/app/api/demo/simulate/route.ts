@@ -2,7 +2,7 @@ import { handle, json, readJson, unauthorized } from "@/lib/api";
 import { apiUser } from "@/lib/session";
 import { opusMode, runSimulation } from "@/lib/opus/client";
 import type { SimAction } from "@/lib/opus/simulator";
-import { simulateHodTaskDispatch, simulatePoReviewTaskDispatch, simulateScoringTaskDispatch, simulateVendorTaskDispatch } from "@/lib/opus/tasks";
+import { simulateHodTaskDispatch, simulatePoReviewTaskDispatch, simulatePoRevisionTaskDispatch, simulateScoringTaskDispatch, simulateVendorTaskDispatch } from "@/lib/opus/tasks";
 import { getSR } from "@/lib/repo";
 
 /** Simulated-Opus helper: vendor replies, reminders and AI steps that Opus would run on its own. */
@@ -22,6 +22,8 @@ export async function POST(req: Request) {
     if (status === "SCORING") return { ok: true, events: await simulateScoringTaskDispatch(b.requestId) };
     // Vendor chosen → Create Purchase Order → PO first-review off-platform task (spec 07).
     if (status === "PO_DRAFTING") return { ok: true, events: await simulatePoReviewTaskDispatch(b.requestId) };
+    // PO sent to the HOD with no open task → "Purchase Order Revision" off-platform task (spec 08).
+    if (status === "PO_WITH_HOD") return { ok: true, events: await simulatePoRevisionTaskDispatch(b.requestId) };
     const events = await runSimulation(b.requestId, b.action);
     // A last vendor reply closes the RFQ; the scores then arrive as the vendor-choice task.
     if ((await getSR(b.requestId))?.status === "SCORING") events.push(...(await simulateScoringTaskDispatch(b.requestId)));
