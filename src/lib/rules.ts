@@ -13,8 +13,6 @@ export const SCORING_WEIGHTS = [
   { key: "scoreTerms", label: "Terms", weight: 5 },
 ] as const;
 
-export const CHOICE_REASONS = ["Best price", "Fastest delivery", "Preferred brand", "Other"] as const;
-
 export function accountAssignmentFor(unitPrice: number): "COST_CENTRE" | "ASSET" {
   return unitPrice >= ASSET_THRESHOLD ? "ASSET" : "COST_CENTRE";
 }

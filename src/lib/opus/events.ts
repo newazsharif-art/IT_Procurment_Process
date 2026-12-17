@@ -72,6 +72,10 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
   if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "VENDOR_SELECTION") {
     throw new EventError("Vendor selection is an off-platform task: send it to POST /api/opus/tasks?taskType=SELECT_VENDORS", 409);
   }
+  // Spec 06: the scored options and the vendor choice arrive together as an off-platform task.
+  if ((e.eventType === "TASK_CREATED" && str(e, "taskType") === "VENDOR_CHOICE") || e.eventType === "QUOTE_OPTION_SCORED") {
+    throw new EventError("Quotation scores arrive with the vendor-choice off-platform task: send it to POST /api/opus/tasks?taskType=SCORES_READY", 409);
+  }
 
   const first = await markEventProcessed(String(e.eventId));
   if (!first) return { eventId: e.eventId, eventType: e.eventType, duplicate: true, requestId: sr.requestId, status: sr.status };
