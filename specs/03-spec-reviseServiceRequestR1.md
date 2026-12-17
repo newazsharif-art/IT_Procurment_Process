@@ -20,7 +20,7 @@ When the HOD returns a request in round 1, the Opus workflow reaches the off-pla
 2. keeps the SR in **Returned to requester · Round 1** and lets **only the SR's requester** revise it
    on screen R4;
 3. on **Resubmit**, completes the Opus task by calling its callback. "Response JSON"
-   (`workflow_output_x626gthil`) holds the **full revised SR**;
+   (`workflow_output_vh2sl0zm6`) holds the **full revised SR**;
 4. once Opus accepts, moves the SR to **With HOD**, round 2 (`WITH_HOD`, `revisionRound` 1).
 
 This replaces call C (placeholder `POST {OPUS_BASE_URL}/tasks/{id}/complete`) and the
@@ -39,7 +39,7 @@ Portal  1. check API key, taskType, dispatch, Case ID, SR state
         3. reply 200 within 15 s
                         │
 Requester (R4) ── Resubmit ─▶ POST /api/requests/{srId}/resubmit                 (section 5)
-                        │ 4. POST callback.url { output_data: { workflow_output_x626gthil }, status: "success" }   (section 6)
+                        │ 4. POST callback.url { output_data: { workflow_output_vh2sl0zm6 }, status: "success" }   (section 6)
                         │ 5. on Opus 200: SR → WITH_HOD, revisionRound 1
                         ▼
 Opus workflow resumes ─▶ "Approve Procurement Request - Round 2" (out of scope)
@@ -65,9 +65,9 @@ Same route, auth and acknowledgement rules as spec 02, section 3.1. New `taskTyp
 
 | | Key | Type | Display name | Content |
 |---|---|---|---|---|
-| Input | `workflow_input_703kdus1s` | `json_string` | Output JSON | The HOD round-1 "Response JSON" (spec 02, 6.2): the SR JSON + AI fields + `hodReviewStatus` + `commentToRequestorR1` |
-| Input | `workflow_input_9820ax0pd` | `str` | Case ID | The Opus case id |
-| Output | `workflow_output_x626gthil` | `json_string` | Response JSON | Filled by the portal on resubmit (section 6) |
+| Input | `workflow_input_6zpsbvuwa` | `json_string` | Input JSON | The HOD round-1 "Response JSON" (spec 02, 6.2): the SR JSON + AI fields + `hodReviewStatus` + `commentToRequestorR1` |
+| Input | `workflow_input_vq23cnzhg` | `str` | Case ID | The Opus case id |
+| Output | `workflow_output_vh2sl0zm6` | `json_string` | Response JSON | Filled by the portal on resubmit (section 6) |
 
 The input keys and the output key are constants in `src/lib/opus/tasks.ts`, per `taskType`.
 
@@ -77,7 +77,7 @@ Same order and responses as spec 02, section 3.4, with these differences:
 
 | Check | Response |
 |---|---|
-| `expected_output_schema` declares `workflow_output_x626gthil` | 422 |
+| `expected_output_schema` declares `workflow_output_vh2sl0zm6` | 422 |
 | SR JSON `hodReviewStatus` is `false` (the HOD returned it) | 409 `"{requestId} was not returned by the HOD"` |
 | SR `status` is `RETURNED` and `revisionRound` is `0` | 409 `"{requestId} is not waiting for a revision"` |
 | An open task already exists for the SR with another `execution_id` | 409 (the earlier task was not completed) |
@@ -139,7 +139,7 @@ content-type: application/json
 ```json
 {
   "output_data": {
-    "workflow_output_x626gthil": "{\"requestId\":\"SR-1031\", … ,\"quantity\":6, … ,\"status\":\"RESUBMITTED\",\"revisionRound\":1,\"changedFields\":\"quantity, estimatedTotal, justification\",\"resubmittedAt\":\"2026-12-16T09:15:00+08:00\"}"
+    "workflow_output_vh2sl0zm6": "{\"requestId\":\"SR-1031\", … ,\"quantity\":6, … ,\"status\":\"RESUBMITTED\",\"revisionRound\":1,\"changedFields\":\"quantity, estimatedTotal, justification\",\"resubmittedAt\":\"2026-12-16T09:15:00+08:00\"}"
   },
   "status": "success"
 }
@@ -187,16 +187,20 @@ content-type: application/json
 | 10 | Round 2 continues | HOD approves → `SELECT_VENDORS`; returns → `CANCELLED` (unchanged) |
 | 11 | `npm run typecheck` | Passes |
 
-## 9. Opus configuration (workflow v320)
+## 9. Opus configuration (workflow v663, checked 2026-12-17 18:21 MYT)
+
+The node was rebuilt on 2026-12-17 (its off-platform settings had been lost, so Opus never called the
+portal and the requester could not resubmit). The rebuild gave it new keys; the portal's `TASKS`
+entry was updated to match.
 
 | Item | State |
 |---|---|
-| Input `workflow_input_703kdus1s` "Output JSON" ← HOD Round 1 "Response JSON" | Done (key changed in v320, was `workflow_input_lgf64v4pv`) |
-| Input `workflow_input_9820ax0pd` "Case ID" ← workflow input | Done (was `workflow_input_zrd2fs2fq`) |
-| Output `workflow_output_x626gthil` "Response JSON" (`json_string`) | Done (was `workflow_output_vq8z9k298`) |
-| Make the node an off-platform task | Done in v320 (handler `human_task`); Opus reports the handler as `inactive`: check it is activated in the Builder |
-| Webhook URL `https://it-procurement-portal.vercel.app/api/opus/tasks?taskType=RETURNED_R1`, `POST`, header `x-api-key: {OPUS_EVENTS_API_KEY}`, expected output `workflow_output_x626gthil` | Not visible in v320 (2026-12-15 23:57 MYT): the Opus MCP returns no off-platform settings for this node, while HOD Round 1 shows its webhook. Save/activate in the Builder and re-check |
-| Map "Response JSON" into "Approve Procurement Request - Round 2" | Done (v353, `workflow_input_oia910jgk`; spec 04) |
+| Input `workflow_input_6zpsbvuwa` "Input JSON" ← HOD Round 1 "Response JSON" (`workflow_output_smtuumcbw`) | Done (v663 rebuild; was `workflow_input_703kdus1s`, before that `workflow_input_lgf64v4pv`). The rebuild first mapped it to the HOD node's *input* (`workflow_input_iv334dzo7`, the AI review JSON); remapped to the output on 2026-12-17 (revision 80, **save the workflow** in the Builder) |
+| Input `workflow_input_vq23cnzhg` "Case ID" ← workflow input `workflow_input_jqbe3hpl4` | Done (was `workflow_input_9820ax0pd`, before that `workflow_input_zrd2fs2fq`) |
+| Output `workflow_output_vh2sl0zm6` "Response JSON" (`json_string`, not nullable) | Done (was `workflow_output_x626gthil`, before that `workflow_output_vq8z9k298`) |
+| Off-platform task, handler `human_task` | Done |
+| Webhook URL `https://it-procurement-portal.vercel.app/api/opus/tasks?taskType=RETURNED_R1`, `POST`, header `x-api-key: {OPUS_EVENTS_API_KEY}`, expected output `workflow_output_vh2sl0zm6` | Done (v663) |
+| Map "Response JSON" into "Approve Procurement Request - Round 2" | Done (`workflow_input_oia910jgk` ← `workflow_output_vh2sl0zm6`; spec 04) |
 
 ## 10. Open questions
 

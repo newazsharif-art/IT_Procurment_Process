@@ -293,7 +293,7 @@ Procurement Request Input Revision ─▶ Approve Procurement Request - Round 2 
 |---|---|---|
 | Round-2 node | `fa7bd3c2-708b-46a4-a5b8-9feeb89eedd3`, handler `human_task`, off-platform | Section 3 |
 | Webhook | `https://it-procurement-portal.vercel.app/api/opus/tasks?taskType=WITH_HOD_R2`, header `x-api-key`, default timeout | Section 3.1 |
-| Inputs | `workflow_input_oia910jgk` "Outout JSON" (`json_string`) ← revision node `workflow_output_x626gthil`; `workflow_input_yix1gsbl2` "Case ID" (`str`) ← workflow input `workflow_input_jqbe3hpl4` | Section 3.2 |
+| Inputs | `workflow_input_oia910jgk` "Outout JSON" (`json_string`) ← revision node `workflow_output_vh2sl0zm6`; `workflow_input_yix1gsbl2` "Case ID" (`str`) ← workflow input `workflow_input_jqbe3hpl4` | Section 3.2 |
 | Output | `workflow_output_13g3m8h3q` "Response JSON" (`json_string`, not nullable), listed as the expected output | Section 6 |
 | Router after the node | Agent "Route Path Checker" `62fc2148-3f4f-4900-ba02-0a390cd60f3a`, boolean route `Status` (true → "Select Vendors for RFQ", false → Output) | `hodReviewStatusR2` (6) |
 
