@@ -142,7 +142,8 @@ The portal stores one `status` per service request (SR).
 | `AI_REVIEW` | Submitted; Opus case started, AI agent checking | AI agent checks | Opus |
 | `WITH_HOD` | Waiting for HOD (round 1 or 2) | Round 1: Waiting for HOD approval · Round 1. Round 2: Waiting for HOD approval · Round 2 | HOD |
 | `RETURNED` | HOD returned it in round 1 | Returned to requester · Round 1 | Requester |
-| `SELECT_VENDORS` | HOD approved; IT Procurement to choose vendors | With IT Procurement | IT Procurement |
+| `RFQ_DRAFTING` | HOD approved; Opus drafting the RFQ email (`specs/05-spec-selectVendorsForRfq.md`). Staff label: Drafting RFQ email | With IT Procurement | Opus |
+| `SELECT_VENDORS` | Opus opened the vendor-selection task; IT Procurement to choose vendors and send the RFQ email | With IT Procurement | IT Procurement |
 | `WAITING_FOR_QUOTES` | RFQ sent; collecting replies | Waiting for quotes | Opus and vendors |
 | `SCORING` | RFQ closed; AI agent scoring | Waiting for quotes | Opus |
 | `SCORES_READY` | Scores ready; IT Procurement to choose | With IT Procurement | IT Procurement |
@@ -390,10 +391,11 @@ Form in three sections, with a side panel.
 - **Registered vendors · [category]**, listed in priority order (Section 9.3). Columns: Send (checkbox) · Priority · Vendor (name, email) · Average reply · Last quote. The first three are ticked by default.
 - Note: "Only registered vendors are listed. Adding a new vendor is outside this demo."
 - **RFQ email** panel:
-  - **Quote deadline**: default 3 days from now at 17:00 MYT, editable.
+  - **Quote deadline**: default 3 days from now at 17:00 MYT, editable. Kept in the portal; not sent to Opus.
   - Reminder line: "Opus sends a reminder on [deadline − 1 day], 09:00 MYT to vendors who haven't replied."
-  - Preview: "To: N vendors, one email each", subject `[SR-1047] RFQ – 14-inch laptop × 1`, and a body listing what to quote: unit price and currency, quote validity, stock available, delivery lead time, warranty and full specification, with "Keep the subject line when you reply."
-- Action: **Send RFQ to N vendors** (call D). Status becomes `WAITING_FOR_QUOTES`.
+  - "To: N vendors, one email each", then an editable **Email draft** (rich text: bold, italic, underline, bulleted and numbered lists; reset to the draft). It starts with the `emailDraft` Opus sent with the vendor-selection task: subject line `Subject: [SR-1047] RFQ – 14-inch laptop × 1`, then what to quote (unit price and currency, quote validity, stock available, delivery lead time, warranty and full specification) and "Keep the subject line when you reply." With no Opus draft, the portal's standard draft (same template) is filled in. The HTML is sanitised before display and before sending (`specs/05-spec-selectVendorsForRfq.md` section 5.2).
+- `RFQ_DRAFTING`, or no open task yet: the screen shows "Opus is drafting the RFQ email. Refresh in a moment." and no editor or Send button.
+- Action: **Send RFQ to N vendors** (call D, the task's callback). Once Opus accepts, the RFQ is created and the status becomes `WAITING_FOR_QUOTES`.
 
 "Average reply" and "Last quote" come from RFQ history stored in Redis. They show "—" until there is history.
 
@@ -487,7 +489,7 @@ Form in three sections, with a side panel.
    - A comment is required for every return.
 4. **No withdrawal** of a submitted or returned request.
 5. **No AI re-check** of a resubmitted request. The HOD sees "Revision · not re-checked".
-6. **Only registered vendors** can receive an RFQ.
+6. **Only registered vendors** can receive an RFQ. The RFQ email is drafted by Opus; IT Procurement may edit it before sending, and it must not carry prices, budgets or internal comments (`specs/05-spec-selectVendorsForRfq.md`).
 7. **The AI never recommends a vendor.** It shows scores, a breakdown and factual flags only. The default sort is by vendor name.
 8. **Choosing a vendor needs a reason** (chip, or Other with text).
 9. **PO first review:** IT Procurement either approves (with any edits) or sends it to the HOD. It can't reject.
@@ -605,7 +607,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 | A | Submit request (R1) | Initiate an Opus case, then execute it (see `specs/01-spec-newSR.md`) |
 | B | HOD decision on SR (H2) | Complete the off-platform task through its callback: round 1 `specs/02-spec-approveServiceRequestR1.md`, round 2 `specs/04-spec-approveServiceRequestR2.md` |
 | C | Requester resubmits (R4) | Complete the off-platform task "Procurement Request Input Revision" through its callback (see `specs/03-spec-reviseServiceRequestR1.md`) |
-| D | Send RFQ (P2) | Complete task `VENDOR_SELECTION` |
+| D | Send RFQ (P2) | Complete the off-platform task "Select Vendors For RFQ" through its callback (see `specs/05-spec-selectVendorsForRfq.md`) |
 | E | Close RFQ now (P3) | Close RFQ and start scoring |
 | F | Confirm vendor (P4) | Complete task `VENDOR_CHOICE` |
 | G | PO first review (P5) | Complete task `PO_FIRST_REVIEW` |
@@ -685,27 +687,17 @@ below is the pre-spec-03 placeholder call, kept for reference:
 }
 ```
 
-**D · Send RFQ**
+**D · Send RFQ** (`specs/05-spec-selectVendorsForRfq.md` section 6): `POST {callback.url}` with the
+task's token header. "Response JSON" (`workflow_output_4yrcn1ys3`) is the SR JSON exactly as Opus sent it
+(see `samples/spec05`), with `emailDraft` set to the email as sent (edited or not) and a `vendors` array
+appended. This is not flat: `vendors` is an array of objects inside the `json_string`.
 
 ```json
 {
-  "opusTaskId": "task-9d10",
-  "taskType": "VENDOR_SELECTION",
-  "requestId": "SR-1047",
-  "rfqId": "RFQ-1047-1",
-  "vendorIds": "V-100234, V-100311, V-100478",
-  "vendorNames": "Northwind Tech Supplies, Meridian Computer Sdn Bhd, Kinta IT Solutions",
-  "vendorEmails": "sales@northwind.example, quotes@meridian.example, rfq@kinta.example",
-  "hardwareType": "14-inch laptop",
-  "quantity": 1,
-  "neededBy": "2027-01-05",
-  "description": "",
-  "quoteDeadline": "2026-12-18T17:00:00+08:00",
-  "reminderAt": "2026-12-17T09:00:00+08:00",
-  "emailSubject": "[SR-1047] RFQ – 14-inch laptop × 1",
-  "emailBody": "Please quote by 18 Dec 2026, 17:00 MYT, and include: unit price and currency, quote validity, stock available, delivery lead time, warranty and the full specification. Keep the subject line when you reply.",
-  "selectedBy": "Priya Nair",
-  "selectedAt": "2026-12-15T10:05:00+08:00"
+  "output_data": {
+    "workflow_output_4yrcn1ys3": "{\"requestId\":\"SR-1047\", … ,\"emailDraft\":\"<p><strong>Subject: [SR-1047] RFQ – 14-inch laptop × 1</strong></p>…\",\"category\":\"Laptops\",\"vendors\":[{\"vendorId\":\"V-100478\",\"vendorName\":\"Kinta IT Solutions\",\"vendorEmail\":\"rfq@kinta.example\"},{\"vendorId\":\"V-100234\",\"vendorName\":\"Northwind Tech Supplies\",\"vendorEmail\":\"sales@northwind.example\"}]}"
+  },
+  "status": "success"
 }
 ```
 
@@ -822,11 +814,16 @@ accepted (it only stores AI fields) but no longer used by the round-1 flow.
 `POST /api/opus/tasks?taskType=RETURNED_R1` (`specs/03-spec-reviseServiceRequestR1.md` section 3), and
 `TASK_CREATED (REQUESTER_REVISION)` is rejected with 409.
 
+**Vendor selection is not an event either.** After the HOD approves (either round), the SR waits in
+`RFQ_DRAFTING` while the Email RFQ Generator drafts the email; Opus then calls
+`POST /api/opus/tasks?taskType=SELECT_VENDORS` (`specs/05-spec-selectVendorsForRfq.md` section 3), which
+moves the SR to `SELECT_VENDORS`. `TASK_CREATED (VENDOR_SELECTION)` is rejected with 409.
+
 | eventType | Sent when | Portal effect |
 |---|---|---|
 | `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR (not used since spec 02) | Store AI result; activity entry |
 | `TASK_CREATED` | Opus waits for a person | Store `opusTaskId` and `taskType`; set status; item appears in that person's pending list |
-| `RFQ_SENT` | RFQ emails sent | Status `WAITING_FOR_QUOTES`; activity |
+| `RFQ_SENT` | RFQ emails sent | Status `WAITING_FOR_QUOTES` (already set on the call D callback since spec 05); activity |
 | `QUOTE_RECEIVED` | A vendor reply is read from the mailbox | Update RFQ tracker |
 | `REMINDER_SENT` | Scheduler sends a reminder | Update RFQ tracker; activity |
 | `RFQ_CLOSED` | Deadline passed, all replied, or closed by hand | Status `SCORING` |
@@ -840,7 +837,7 @@ accepted (it only stores AI fields) but no longer used by the round-1 flow.
 |---|---|
 | `HOD_SR_REVIEW` | `WITH_HOD` (not accepted since spec 04: both rounds arrive as off-platform tasks, `WITH_HOD_R1` / `WITH_HOD_R2`) |
 | `REQUESTER_REVISION` | `RETURNED` (not accepted since spec 03: it arrives as the `RETURNED_R1` off-platform task) |
-| `VENDOR_SELECTION` | `SELECT_VENDORS` |
+| `VENDOR_SELECTION` | `SELECT_VENDORS` (not accepted since spec 05: it arrives as the `SELECT_VENDORS` off-platform task) |
 | `VENDOR_CHOICE` | `SCORES_READY` |
 | `PO_FIRST_REVIEW` | `PO_FIRST_REVIEW` |
 | `PO_HOD_REVISION` | `PO_WITH_HOD` |

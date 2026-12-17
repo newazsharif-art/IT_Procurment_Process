@@ -1,9 +1,12 @@
 import { notFound, redirect } from "next/navigation";
 import SelectVendors from "@/components/screens/SelectVendors";
 import { requireRole } from "@/lib/session";
-import { getSR, listAllRfqVendors, listSRs } from "@/lib/repo";
+import { getOpusTask, getSR, listAllRfqVendors, listSRs } from "@/lib/repo";
 import { defaultDeadline, vendorsForRequest } from "@/lib/workflow";
 import { fmtDate, toMytIso } from "@/lib/format";
+import { isVendorTask, opusEmailDraft } from "@/lib/opus/tasks";
+import { opusMode } from "@/lib/opus/client";
+import { rfqEmailHtml, sanitizeEmailHtml } from "@/lib/html";
 
 function fmtDuration(ms: number) {
   const h = ms / 3600_000;
@@ -17,7 +20,12 @@ export default async function SelectVendorsPage({ params }: { params: Promise<{ 
   const { srId } = await params;
   const sr = await getSR(srId);
   if (!sr) notFound();
-  if (sr.status !== "SELECT_VENDORS") redirect(`/itp/requests/${srId}/rfq`);
+  if (sr.status !== "SELECT_VENDORS" && sr.status !== "RFQ_DRAFTING") redirect(`/itp/requests/${srId}/rfq`);
+  // Spec 05: the email draft comes from the open vendor-selection task. Only the sanitised draft
+  // reaches the browser, never the task record (it holds the callback token).
+  const task = await getOpusTask(srId);
+  const taskOpen = sr.status === "SELECT_VENDORS" && isVendorTask(task);
+  const opusDraftHtml = taskOpen ? sanitizeEmailHtml(opusEmailDraft(task!)) : "";
   const { category, vendors } = await vendorsForRequest(sr);
   // "Average reply" and "Last quote" come from RFQ history stored in the portal.
   const history = await listAllRfqVendors((await listSRs()).map((s) => s.requestId));
@@ -36,6 +44,10 @@ export default async function SelectVendorsPage({ params }: { params: Promise<{ 
       vendors={vendors.map((v) => ({ vendorId: v.vendorId, vendorName: v.vendorName, vendorEmail: v.vendorEmail, priority: v.priority, ...stats(v.vendorId) }))}
       defaultDeadline={dl}
       minDeadline={toMytIso().slice(0, 16)}
+      taskOpen={taskOpen}
+      opusDraftHtml={opusDraftHtml}
+      standardDraftHtml={rfqEmailHtml(sr)}
+      simulated={opusMode() === "simulated"}
     />
   );
 }

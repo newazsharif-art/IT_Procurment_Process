@@ -11,14 +11,15 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReview, completeRequesterRevisionR1, isHodTaskFor, simulateAfterHodReview, simulateAfterRequesterRevisionR1,
-  simulateHodTaskDispatch,
+  completeHodReview, completeRequesterRevisionR1, completeVendorSelection, isHodTaskFor, isVendorTask, opusEmailDraft,
+  simulateAfterHodReview, simulateAfterRequesterRevisionR1, simulateAfterVendorSelection, simulateHodTaskDispatch,
 } from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, CHOICE_REASONS, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
 import { rfqVendorFrom } from "./opus/generators";
 import { storePoPdf } from "./pdf/store";
+import { EMAIL_DRAFT_MAX, emailSubjectFromHtml, htmlText, rfqSubject, sameEmailDraft, sanitizeEmailHtml } from "./html";
 
 export class ApiError extends Error {
   constructor(
@@ -195,7 +196,8 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
   const next: ServiceRequest = { ...sr, openTaskId: "", openTaskType: "", updatedAt: now };
   let activity: Activity;
   if (decision === "APPROVE") {
-    next.status = "SELECT_VENDORS";
+    // Spec 05: the SR waits in RFQ_DRAFTING until Opus dispatches the vendor-selection task.
+    next.status = "RFQ_DRAFTING";
     next.hodApprovedAt = now;
     activity = act(sr, user.name, `Approved by ${user.name}`, comment, now);
   } else if (sr.revisionRound >= 1) {
@@ -215,7 +217,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
 }
 
 /** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
-function callbackApiError(e: unknown, srId: string, what: "decision" | "revision"): unknown {
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection"): unknown {
   if (!(e instanceof OpusCallbackError)) return e;
   console.error(`Opus task callback for ${srId} failed: ${e.message}`);
   if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
@@ -305,44 +307,56 @@ export function defaultDeadline() {
   return { quoteDeadline: `${day}T17:00:00+08:00`, reminderAt: `${addDaysYmd(day, -1)}T09:00:00+08:00` };
 }
 
-export function rfqEmail(sr: ServiceRequest, deadlineIso: string) {
-  const subject = `[${sr.requestId}] RFQ – ${sr.hardwareType} × ${sr.quantity}`;
-  const d = new Date(deadlineIso);
-  const body = `Please quote by ${fmtDate(d)}, ${fmtDateTime(d).split(", ")[1]}, and include: unit price and currency, quote validity, stock available, delivery lead time, warranty and the full specification. Keep the subject line when you reply.`;
-  return { subject, body };
-}
-
-export async function sendRfq(user: DemoUser, srId: string, vendorIds: string[], quoteDeadline: string) {
+/**
+ * P2 · Send RFQ. Vendor selection is an Opus off-platform task (spec 05): validate, complete the task
+ * through its callback with the selected vendors and the email as sent, and only then create the RFQ.
+ */
+export async function sendRfq(user: DemoUser, srId: string, vendorIds: string[], quoteDeadline: string, emailDraft: unknown) {
   const sr = await getSR(srId);
   if (!sr) throw new ApiError(404, "Request not found");
   if (sr.status !== "SELECT_VENDORS") throw new ApiError(409, `${srId} is not waiting for vendor selection`);
+  const task = await getOpusTask(srId);
+  if (!isVendorTask(task)) throw new ApiError(409, `${srId} is not waiting for vendor selection`);
   const { vendors } = await vendorsForRequest(sr);
   const chosen = vendors.filter((v) => vendorIds.includes(v.vendorId));
   if (chosen.length === 0) throw new ApiError(422, "Choose at least one registered vendor");
   if (chosen.length !== vendorIds.length) throw new ApiError(422, "Only registered vendors for this category can receive an RFQ");
   const deadline = new Date(quoteDeadline);
   if (isNaN(deadline.getTime()) || deadline.getTime() <= Date.now()) throw new ApiError(422, "The quote deadline must be in the future", { quoteDeadline: "Choose a future date and time" });
+  const html = sanitizeEmailHtml(emailDraft).trim();
+  if (!htmlText(html)) throw new ApiError(422, "Write the RFQ email", { emailDraft: "Write the RFQ email" });
+  if (html.length > EMAIL_DRAFT_MAX) throw new ApiError(422, "The RFQ email is too long", { emailDraft: "Shorten the email" });
   const deadlineIso = nowIsoFrom(deadline);
   const reminder = new Date(deadline.getTime() - 24 * 3600_000);
   const reminderIso = `${nowIsoFrom(reminder).slice(0, 10)}T09:00:00+08:00`;
   const existing = await getRfqId(srId);
   const n = existing ? Number(existing.split("-").pop()) + 1 : 1;
   const rfqId = `RFQ-${srId.slice(3)}-${n}`;
-  const { subject, body } = rfqEmail(sr, deadlineIso);
+  // Complete the Opus task first: nothing changes unless Opus accepts the selection.
+  try {
+    await completeVendorSelection(task!, chosen, html);
+  } catch (e) {
+    throw callbackApiError(e, srId, "vendor selection");
+  }
   const now = nowIso();
+  const opusDraft = opusEmailDraft(task!);
+  const edited = !opusDraft || !sameEmailDraft(opusDraft, html);
   const vRecords: RfqVendor[] = chosen.map((v) => rfqVendorFrom(rfqId, v));
   const extra = [
-    ...rfqOps.rfq({ rfqId, requestId: srId, quoteDeadline: deadlineIso, reminderAt: reminderIso, sentAt: "", closedAt: "", closeReason: "", emailSubject: subject, emailBody: body, selectedBy: user.name, scoredAt: "" }),
+    ...rfqOps.rfq({
+      rfqId, requestId: srId, quoteDeadline: deadlineIso, reminderAt: reminderIso, sentAt: now, closedAt: "", closeReason: "",
+      emailSubject: emailSubjectFromHtml(html) || rfqSubject(sr), emailBody: html, selectedBy: user.name, scoredAt: "",
+    }),
     ...vRecords.map(rfqOps.vendor),
+    opusTaskOps.del(srId),
   ];
   const next: ServiceRequest = { ...sr, status: "WAITING_FOR_QUOTES", openTaskId: "", openTaskType: "", updatedAt: now };
-  await writeSR(next, [act(sr, user.name, "Vendors selected", `${chosen.length} registered vendor${chosen.length === 1 ? "" : "s"} · quote deadline ${fmtDateTime(deadlineIso)}`, now)], extra);
-  await callOpus("D", {
-    opusTaskId: sr.openTaskId, taskType: "VENDOR_SELECTION", requestId: srId, rfqId,
-    vendorIds: chosen.map((v) => v.vendorId).join(", "), vendorNames: chosen.map((v) => v.vendorName).join(", "),
-    vendorEmails: chosen.map((v) => v.vendorEmail).join(", "), hardwareType: sr.hardwareType, quantity: sr.quantity,
-    neededBy: sr.neededBy, description: sr.description, quoteDeadline: deadlineIso, reminderAt: reminderIso,
-    emailSubject: subject, emailBody: body, selectedBy: user.name, selectedAt: now,
+  const comment = `${chosen.length} registered vendor${chosen.length === 1 ? "" : "s"} · quote deadline ${fmtDateTime(deadlineIso)}${edited ? " · email edited" : ""}`;
+  await writeSR(next, [act(sr, user.name, "Vendors selected", comment, now)], extra);
+  // Simulated mode: Opus emails the RFQ and reports RFQ_SENT.
+  await simulateAfterVendorSelection({
+    requestId: srId, rfqId, vendorIds: chosen.map((v) => v.vendorId).join(", "), vendorNames: chosen.map((v) => v.vendorName).join(", "),
+    quoteDeadline: deadlineIso, reminderAt: reminderIso,
   });
   return { requestId: srId, rfqId, status: "WAITING_FOR_QUOTES" };
 }

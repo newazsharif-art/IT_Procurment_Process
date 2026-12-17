@@ -10,7 +10,7 @@ const STEPS = ["Submitted", "HOD approved", "Quotes from vendors", "Vendor chose
 
 function stepFor(s: ServiceRequest): { active: number; errorAt?: number } {
   const map: Partial<Record<SrStatus, number>> = {
-    DRAFT: 0, AI_REVIEW: 1, WITH_HOD: 1, RETURNED: 1, SELECT_VENDORS: 2, WAITING_FOR_QUOTES: 2, SCORING: 2,
+    DRAFT: 0, AI_REVIEW: 1, WITH_HOD: 1, RETURNED: 1, RFQ_DRAFTING: 2, SELECT_VENDORS: 2, WAITING_FOR_QUOTES: 2, SCORING: 2,
     SCORES_READY: 3, PO_DRAFTING: 4, PO_FIRST_REVIEW: 4, PO_WITH_HOD: 4, PO_SECOND_REVIEW: 4, COMPLETED: 5,
   };
   if (s.status === "CANCELLED") return s.hodApprovedAt ? { active: 4, errorAt: 4 } : { active: 1, errorAt: 1 };

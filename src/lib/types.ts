@@ -5,6 +5,7 @@ export type SrStatus =
   | "AI_REVIEW"
   | "WITH_HOD"
   | "RETURNED"
+  | "RFQ_DRAFTING"
   | "SELECT_VENDORS"
   | "WAITING_FOR_QUOTES"
   | "SCORING"

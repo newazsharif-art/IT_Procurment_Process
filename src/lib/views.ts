@@ -30,7 +30,7 @@ export const REQ_FILTERS: Record<string, { label: string; statuses: SrStatus[] }
   completed: { label: "Completed", statuses: ["COMPLETED"] },
   cancelled: { label: "Cancelled", statuses: ["CANCELLED"] },
   "with-hod": { label: "With HOD", statuses: ["WITH_HOD", "PO_WITH_HOD"] },
-  "with-itp": { label: "With IT Procurement", statuses: ["SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING", "SCORES_READY", "PO_DRAFTING", "PO_FIRST_REVIEW", "PO_SECOND_REVIEW"] },
+  "with-itp": { label: "With IT Procurement", statuses: ["RFQ_DRAFTING", "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING", "SCORES_READY", "PO_DRAFTING", "PO_FIRST_REVIEW", "PO_SECOND_REVIEW"] },
 };
 
 export async function requesterSRs(user: DemoUser) {
@@ -43,6 +43,7 @@ export async function requesterNextStep(s: ServiceRequest): Promise<string> {
     case "AI_REVIEW": return "AI agent · checking your request";
     case "WITH_HOD": return `${s.hodName} · round ${s.revisionRound + 1} of 2`;
     case "RETURNED": return "You · resubmit for round 2 of 2";
+    case "RFQ_DRAFTING": return "Opus · drafting the RFQ email";
     case "SELECT_VENDORS": return "IT Procurement · choosing vendors";
     case "WAITING_FOR_QUOTES": {
       const b = await getRfqBundle(s.requestId);
@@ -144,7 +145,7 @@ export async function hodDashboard(user: DemoUser) {
 
 export const ITP_VIEWS: Record<string, { title: string; statuses: SrStatus[] }> = {
   queue: { title: "Work queue", statuses: ITP_STATUSES },
-  rfqs: { title: "RFQs", statuses: ["SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING"] },
+  rfqs: { title: "RFQs", statuses: ["RFQ_DRAFTING", "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING"] },
   quotations: { title: "Quotations", statuses: ["SCORES_READY", "PO_DRAFTING"] },
   "purchase-orders": { title: "Purchase orders", statuses: ["PO_FIRST_REVIEW", "PO_WITH_HOD", "PO_SECOND_REVIEW"] },
 };
@@ -168,6 +169,10 @@ export async function itpQueue(statuses: SrStatus[] = ITP_STATUSES): Promise<Que
     let since = `Since ${fmtDateTime(s.taskCreatedAt || s.updatedAt)}`;
     let action = { label: "View", href: `/itp/requests/${id}/rfq` };
     switch (s.status) {
+      case "RFQ_DRAFTING":
+        stage = `Approved by ${s.hodName} · Opus drafting the RFQ email`;
+        action = { label: "View", href: `/itp/requests/${id}/vendors` };
+        break;
       case "SELECT_VENDORS":
         stage = `Select vendors · approved by ${s.hodName}`;
         action = { label: "Select vendors", href: `/itp/requests/${id}/vendors` };
