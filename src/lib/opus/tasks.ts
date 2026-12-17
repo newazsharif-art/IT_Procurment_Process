@@ -36,10 +36,10 @@ export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; ca
     node: "Approve Procurement Request Round 1", srInput: "workflow_input_iv334dzo7",
     caseInput: "workflow_input_e1ljcv6up", output: "workflow_output_smtuumcbw", taskType: "HOD_SR_REVIEW", revisionRound: 0,
   },
-  // spec 03: "Procurement Request Input Revision"
+  // spec 03: "Procurement Request Input Revision" (node rebuilt in v663, new keys)
   RETURNED_R1: {
-    node: "Procurement Request Input Revision", srInput: "workflow_input_703kdus1s",
-    caseInput: "workflow_input_9820ax0pd", output: "workflow_output_x626gthil", taskType: "REQUESTER_REVISION", revisionRound: 0,
+    node: "Procurement Request Input Revision", srInput: "workflow_input_6zpsbvuwa",
+    caseInput: "workflow_input_vq23cnzhg", output: "workflow_output_vh2sl0zm6", taskType: "REQUESTER_REVISION", revisionRound: 0,
   },
   // spec 04: "Approve Procurement Request - Round 2"
   WITH_HOD_R2: {

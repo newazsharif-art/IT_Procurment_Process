@@ -470,7 +470,7 @@ Changes needed **in Opus** before this works end to end (not portal work):
    `src/lib/opus/tasks.ts`).
 2. ~~Map the router~~ Done in v303: "Route Path Checker" reads "Response JSON" (`workflow_input_9mjol22y8`)
    with prompts that set `Status` from `hodReviewStatus` (missing or unreadable → `false`).
-   "Procurement Request Input Revision" also receives it (`workflow_input_703kdus1s`), so it gets
+   "Procurement Request Input Revision" also receives it (`workflow_input_6zpsbvuwa`), so it gets
    `commentToRequestorR1`.
 3. ~~Make the HOD node an off-platform task~~ Done in v291 (handler `human_task`, "Dispatches a task
    to an external system via webhook"). Set its webhook URL to

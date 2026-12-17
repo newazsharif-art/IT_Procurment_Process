@@ -662,7 +662,7 @@ round-2 return the portal sets `CANCELLED` itself once Opus accepts; Opus sends 
 **C · Requester resubmits** (all editable fields are sent, changed or not)
 
 Since spec 03: `POST {callback.url}` with the callback token header, body
-`{ "output_data": { "workflow_output_x626gthil": "<JSON string>" }, "status": "success" }`. The JSON
+`{ "output_data": { "workflow_output_vh2sl0zm6": "<JSON string>" }, "status": "success" }`. The JSON
 string is the HOD round-1 Response JSON Opus sent (round-1 keys kept), with the revised fields,
 `status` `RESUBMITTED`, `revisionRound` 1, `changedFields` and `resubmittedAt`. The flat payload
 below is the pre-spec-03 placeholder call, kept for reference:
