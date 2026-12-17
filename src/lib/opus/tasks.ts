@@ -6,24 +6,25 @@ import "server-only";
  *   "Response JSON" output.
  * Specs: 02-spec-approveServiceRequestR1 (WITH_HOD_R1), 03-spec-reviseServiceRequestR1 (RETURNED_R1),
  * 04-spec-approveServiceRequestR2 (WITH_HOD_R2), 05-spec-selectVendorsForRfq (SELECT_VENDORS),
- * 06-spec-selectVendorForPurchaseOrder (SCORES_READY).
+ * 06-spec-selectVendorForPurchaseOrder (SCORES_READY), 07-spec-approvePurchaseOrder (PO_FIRST_REVIEW).
  * Off-platform task docs: https://developer.opus.com/tasks/off-platform-task
  */
-import type { Activity, AiDecision, OpusTask, QuoteOption, ServiceRequest, TaskType } from "../types";
-import { getHardware, getOpusTask, getRfqBundle, getSR, opusTaskOps, rfqOps, writeSR } from "../repo";
+import type { Activity, AiDecision, OpusTask, PurchaseOrder, QuoteOption, ServiceRequest, TaskType } from "../types";
+import { getChoice, getHardware, getOpusTask, getPO, getRfqBundle, getSR, getVendors, opusTaskOps, poOps, rfqOps, writeSR } from "../repo";
 import type { WriteOp } from "../store/kv";
 import { completeOffPlatformTask, opusHost, opusMode } from "./client";
 import { EventError, handleOpusEvent } from "./events";
-import { simulateCall, simulatedAiResult, simulatedScoredOptions } from "./simulator";
+import { simulateCall, simulatedAiResult, simulatedDraftPo, simulatedScoredOptions } from "./simulator";
 import { approvedSrJson, srCaseFields } from "./fields";
 import { nowIso } from "../format";
 import { rfqEmailHtml } from "../html";
+import { accountAssignmentFor, poTotals } from "../rules";
 
 /**
  * Which off-platform task a dispatch is for: the taskType query parameter of the webhook URL
  * (POST /api/opus/tasks?taskType=WITH_HOD_R1). Opus does not say it in the body.
  */
-export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS", "SCORES_READY"] as const;
+export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS", "SCORES_READY", "PO_FIRST_REVIEW"] as const;
 export type DispatchTaskType = (typeof DISPATCH_TASK_TYPES)[number];
 
 /**
@@ -58,12 +59,18 @@ export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; ca
     node: "Select Vendor for Purchase Order", srInput: "workflow_input_dt0nprme7",
     caseInput: "workflow_input_8k70zq1v0", output: "workflow_output_knuuy8ufm", taskType: "VENDOR_CHOICE", revisionRound: -1,
   },
+  // spec 07: "Approve Purchase Order", IT Procurement's first review of the drafted PO
+  PO_FIRST_REVIEW: {
+    node: "Approve Purchase Order", srInput: "workflow_input_h0a3zmbmx",
+    caseInput: "workflow_input_ki614z5pq", output: "workflow_output_rownq3vj2", taskType: "PO_FIRST_REVIEW", revisionRound: -1,
+  },
 };
 
 /** The task config for a stored task, from its task type and round. */
 const taskConfigFor = (t: OpusTask) =>
   t.taskType === "VENDOR_SELECTION" ? TASKS.SELECT_VENDORS
     : t.taskType === "VENDOR_CHOICE" ? TASKS.SCORES_READY
+    : t.taskType === "PO_FIRST_REVIEW" ? TASKS.PO_FIRST_REVIEW
     : t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
 
 /** Whether the stored task is the HOD review for the SR's current round (spec 02 5.1, spec 04 5.1). */
@@ -75,6 +82,9 @@ export const isVendorTask = (t: OpusTask | null) => !!t && t.taskType === "VENDO
 
 /** Whether the stored task is the vendor-choice task (spec 06 5.1). */
 export const isChoiceTask = (t: OpusTask | null) => !!t && t.taskType === "VENDOR_CHOICE";
+
+/** Whether the stored task is the PO first-review task (spec 07 5.1). */
+export const isPoReviewTask = (t: OpusTask | null) => !!t && t.taskType === "PO_FIRST_REVIEW";
 
 /** The RFQ email Opus drafted (emailDraft in the task's input), "" if none. Server-side only. */
 export function opusEmailDraft(t: OpusTask): string {
@@ -192,7 +202,18 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
   let next: ServiceRequest;
   let acts: Activity[];
   const extra: WriteOp[] = [];
-  if (taskType === "SCORES_READY") {
+  if (taskType === "PO_FIRST_REVIEW") {
+    // PO_FIRST_REVIEW (spec 07): the AI agent drafted the PO; IT Procurement reviews it.
+    if (sr.status !== "PO_DRAFTING") throw new EventError(`${requestId} is not waiting for a PO draft`, 409);
+    const po = await readDraftedPo(d.sr, sr, at);
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    extra.push(...poOps(po));
+    next = { ...sr, status: "PO_FIRST_REVIEW", openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts = [
+      { requestId, at, actorName: "AI agent", actorType: "AI_AGENT", action: `PO drafted · ${po.poId}`, comment: "" },
+      { requestId, at, actorName: "Opus", actorType: "OPUS", action: "PO sent to IT Procurement for first review", comment: "" },
+    ];
+  } else if (taskType === "SCORES_READY") {
     // SCORES_READY (spec 06): the AI agent scored the quotations; IT Procurement chooses the option.
     if (sr.status !== "SCORING" && sr.status !== "WAITING_FOR_QUOTES") {
       throw new EventError(`${requestId} is not waiting for quotation scores`, 409);
@@ -320,6 +341,52 @@ function readScoredOptions(v: unknown, rfqId: string, rfqVendors: Set<string>): 
 }
 
 /**
+ * The drafted PO of a PO_FIRST_REVIEW dispatch, checked and mapped to PurchaseOrder (spec 07 3.3, 3.4).
+ * Totals are the portal's; review fields start empty whatever arrives.
+ */
+async function readDraftedPo(input: Record<string, unknown>, sr: ServiceRequest, at: string): Promise<PurchaseOrder> {
+  const p = input.purchaseOrder;
+  if (!isObj(p)) throw new EventError("No purchase order", 422);
+  const s = (k: string) => (p[k] === undefined || p[k] === null ? "" : String(p[k]).trim());
+  const poId = s("poId");
+  if (!poId) throw new EventError("poId is required", 422);
+  const poRequest = s("requestId");
+  if (poRequest && poRequest !== sr.requestId) throw new EventError("The purchase order is for another request", 422);
+  const vendorId = s("vendorId");
+  const choice = await getChoice(sr.requestId);
+  const chosen = choice ? (await getRfqBundle(sr.requestId))?.options.find((o) => o.optionId === choice.optionId) : undefined;
+  if (!chosen || vendorId !== chosen.vendorId) throw new EventError(`PO vendor ${vendorId || "(none)"} is not the chosen vendor`, 422);
+  const quantity = Number(p.quantity ?? NaN);
+  const unitPrice = Number(p.unitPrice ?? NaN);
+  if (!Number.isInteger(quantity) || quantity < 1 || !(unitPrice > 0)) throw new EventError("Check the PO quantity and unit price", 422);
+  const existing = await getPO(poId);
+  if (existing && existing.requestId !== sr.requestId) throw new EventError(`${poId} belongs to another request`, 409);
+
+  const totals = poTotals(quantity, unitPrice);
+  for (const k of ["subtotal", "sst", "total"] as const) {
+    if (s(k) !== "" && Math.abs(Number(p[k]) - totals[k]) > 0.01) {
+      console.warn(`${sr.requestId}: Opus PO ${k} ${s(k)} differs from the portal's ${totals[k]}; using the portal's`);
+    }
+  }
+  const vendor = (await getVendors()).find((v) => v.vendorId === vendorId);
+  const acct = s("accountAssignment");
+  const aiChecks = Array.isArray(p.aiChecks) ? p.aiChecks.map((c) => String(c ?? "").trim()).filter(Boolean).join("\n") : s("aiChecks");
+  return {
+    poId, requestId: sr.requestId, status: "FIRST_REVIEW", poType: s("poType"), companyCode: s("companyCode"),
+    purchasingGroup: s("purchasingGroup"), vendorId, vendorName: s("vendorName") || vendor?.vendorName || chosen.vendorName,
+    vendorEmail: s("vendorEmail") || vendor?.vendorEmail || "", plant: s("plant"),
+    accountAssignment: acct === "ASSET" || acct === "COST_CENTRE" ? acct : accountAssignmentFor(unitPrice),
+    costCentre: s("costCentre"), materialCode: s("materialCode"), quantity, unitPrice, itemDetails: s("itemDetails"),
+    deliveryAddress: s("deliveryAddress") || sr.deliveryAddress, neededBy: s("neededBy") || sr.neededBy,
+    justification: s("justification") || sr.justification, ...totals, quotationRef: s("quotationRef"),
+    quotationValidUntil: s("quotationValidUntil"), attachmentName: s("attachmentName"), aiChecks,
+    draftedAt: isNaN(Date.parse(s("draftedAt"))) ? at : s("draftedAt"),
+    approvedBy: "", approvedAt: "", pdfPath: "", itpComment: "", itpCommentBy: "", itpCommentAt: "", hodComment: "",
+    hodRevisedAt: "", hodChangedFields: "", beforeHod: null, cancelComment: "", editedFields: "",
+  };
+}
+
+/**
  * Completes a HOD review task: Response JSON = the SR JSON exactly as Opus sent it, plus the round's
  * decision key (read by the workflow's router) and comment. Round 1: hodReviewStatus,
  * commentToRequestorR1 (spec 02, 6.2). Round 2: hodReviewStatusR2, commentToRequestorR2, round-1
@@ -382,6 +449,41 @@ export async function completeVendorChoice(task: OpusTask, optionId: string): Pr
   const response = JSON.stringify(out);
   await completeOffPlatformTask(
     "F", "Complete task VENDOR_CHOICE",
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+/** The review object of the PO first-review Response JSON (spec 07, 6.1). */
+export interface PoReviewOutput {
+  round: "FIRST";
+  decision: "APPROVE" | "SEND_TO_HOD";
+  comment: string;
+  reviewedBy: { name: string; email: string; role: "IT Procurement" };
+  reviewedAt: string;
+  editedFields: { field: string; before: unknown; after: unknown }[];
+}
+
+/**
+ * Completes the PO first-review task: Response JSON = the input JSON exactly as Opus sent it, with
+ * review inserted after requestId and the keys in poChanges set in place on purchaseOrder (spec 07, 6).
+ * Not flat: review and purchaseOrder are objects inside the json_string. Throws OpusCallbackError if
+ * Opus does not accept it.
+ */
+export async function completePoReview(task: OpusTask, review: PoReviewOutput, poChanges: Partial<PurchaseOrder>): Promise<string> {
+  const received = parseJsonValue(task.srInput)?.obj ?? {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(received)) {
+    if (k === "review") continue;
+    out[k] = v;
+    if (k === "requestId") out.review = review;
+  }
+  if (!("review" in out)) out.review = review;
+  out.purchaseOrder = { ...(isObj(received.purchaseOrder) ? received.purchaseOrder : {}), ...poChanges };
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "G", "Complete task PO_FIRST_REVIEW",
     { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
     { [taskConfigFor(task).output]: response },
   );
@@ -482,10 +584,33 @@ export async function simulateScoringTaskDispatch(requestId: string): Promise<st
   return ["VENDOR_CHOICE task dispatched"];
 }
 
-/** Simulated mode only: after the vendor-choice callback, Opus drafts the PO (PO_DRAFTED, PO_FIRST_REVIEW). */
+/**
+ * Simulated mode only: "Create Purchase Order" drafts the PO and Opus dispatches the first-review task
+ * with it (spec 07). Runs once the vendor is chosen (SR in PO_DRAFTING).
+ */
+export async function simulatePoReviewTaskDispatch(requestId: string): Promise<string[]> {
+  if (opusMode() === "live") return [];
+  const sr = await getSR(requestId);
+  if (!sr || sr.status !== "PO_DRAFTING" || (await getOpusTask(requestId))) return [];
+  const po = await simulatedDraftPo(sr);
+  if (!po) return [];
+  const json = JSON.stringify({ requestId, purchaseOrder: { ...po, status: "FIRST_REVIEW" } });
+  await handleTaskDispatch("PO_FIRST_REVIEW", simDispatch("PO_FIRST_REVIEW", requestId, json, sr.opusCaseId));
+  return ["PO_FIRST_REVIEW task dispatched"];
+}
+
+/** Simulated mode only: after the vendor-choice callback, Opus drafts the PO and dispatches its first review. */
 export async function simulateAfterVendorChoice(requestId: string) {
+  await simulatePoReviewTaskDispatch(requestId);
+}
+
+/**
+ * Simulated mode only: what the workflow does after the PO first review (spec 07 7). Approve → the case
+ * ends; Send to HOD → the HOD revision task (still a TASK_CREATED event until its own spec).
+ */
+export async function simulateAfterPoReview(requestId: string, decision: "APPROVE" | "SEND_TO_HOD") {
   if (opusMode() === "live") return;
-  const events = await simulateCall("F", { requestId });
+  const events = await simulateCall("G", { requestId, decision });
   for (const e of events) await handleOpusEvent(e);
 }
 

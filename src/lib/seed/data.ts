@@ -155,9 +155,18 @@ export interface SeedBundle {
  * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON;
  * vendor selection (spec 05) for SELECT_VENDORS, whose input is the approving round's Response JSON
  * with the Email RFQ Generator's emailDraft and category; vendor choice (spec 06) for SCORES_READY,
- * whose input is the scored options of the SR's RFQ.
+ * whose input is the scored options of the SR's RFQ; PO first review (spec 07) for PO_FIRST_REVIEW,
+ * whose input is the drafted PO.
  */
-function seedTask(s: ServiceRequest, rfqs: Rfq[], options: QuoteOption[]): OpusTask {
+function seedTask(s: ServiceRequest, rfqs: Rfq[], options: QuoteOption[], pos: PurchaseOrder[]): OpusTask {
+  if (s.status === "PO_FIRST_REVIEW") {
+    const po = pos.find((p) => p.requestId === s.requestId)!;
+    return {
+      requestId: s.requestId, executionId: s.openTaskId, taskType: "PO_FIRST_REVIEW", revisionRound: s.revisionRound,
+      callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
+      srInput: JSON.stringify({ requestId: s.requestId, purchaseOrder: po }), receivedAt: s.taskCreatedAt,
+    };
+  }
   if (s.status === "SCORES_READY") {
     const rfq = rfqs.find((r) => r.requestId === s.requestId)!;
     const input = { requestId: s.requestId, rfqId: rfq.rfqId, scoredAt: rfq.scoredAt, options: options.filter((o) => o.rfqId === rfq.rfqId) };
@@ -642,7 +651,7 @@ export function buildSeed(): SeedBundle {
     act(s.requestId, "2026-12-16 10:15", "Daniel Lim", "PERSON", "Approved by Daniel Lim", "");
   }
 
-  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS" || s.status === "SCORES_READY").map((s) => seedTask(s, rfqs, options));
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS" || s.status === "SCORES_READY" || s.status === "PO_FIRST_REVIEW").map((s) => seedTask(s, rfqs, options, pos));
   return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1051, po: 41, rfq: 0 } };
 }
 

@@ -11,9 +11,10 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReview, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask, isHodTaskFor,
-  isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterRequesterRevisionR1, simulateAfterVendorChoice,
-  simulateAfterVendorSelection, simulateHodTaskDispatch, simulateScoringTaskDispatch,
+  completeHodReview, completePoReview, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask,
+  isHodTaskFor, isPoReviewTask, isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterPoReview,
+  simulateAfterRequesterRevisionR1, simulateAfterVendorChoice, simulateAfterVendorSelection, simulateHodTaskDispatch,
+  simulateScoringTaskDispatch, type PoReviewOutput,
 } from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
@@ -218,7 +219,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
 }
 
 /** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
-function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice"): unknown {
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice" | "PO review"): unknown {
   if (!(e instanceof OpusCallbackError)) return e;
   console.error(`Opus task callback for ${srId} failed: ${e.message}`);
   if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
@@ -416,7 +417,7 @@ export async function confirmVendor(user: DemoUser, srId: string, optionId: stri
 }
 
 /* ------------------------------------------------------------------ */
-/* P5 · PO reviews (calls G and I)                                     */
+/* P5 · PO reviews (first review: off-platform task, spec 07; second: call I) */
 /* ------------------------------------------------------------------ */
 
 export const ITP_PO_FIELDS = [
@@ -473,6 +474,9 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
   comment = (comment ?? "").trim();
   if (decision === "SEND_TO_HOD" && !comment) throw new ApiError(422, "A comment to the HOD is required", { comment: "Tell the HOD what to revise" });
   if (decision === "SEND_TO_HOD" && neededByInvalid(edits.neededBy)) throw new ApiError(422, "Check the needed-by date", { neededBy: "Choose a date later than today" });
+  // Spec 07: the first review completes Opus's off-platform task, so the task must be open.
+  const task = first ? await getOpusTask(sr.requestId) : null;
+  if (first && !isPoReviewTask(task)) throw new ApiError(409, `${poId} is not waiting for your review`);
 
   const now = nowIso();
   const taskId = sr.openTaskId;
@@ -484,7 +488,9 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
   if (decision === "APPROVE") {
     next = { ...next, status: "APPROVED", approvedBy: user.name, approvedAt: now };
     srNext = { ...sr, status: "COMPLETED", openTaskId: "", openTaskType: "", updatedAt: now };
-    activity = act(sr, user.name, `PO approved by ${user.name} · ${poId}`, next.editedFields ? `Edited: ${humanFields(next.editedFields)}` : "", now);
+    activity = act(sr, user.name, `PO approved by ${user.name} · ${poId}`,
+      // Spec 07: the first review may carry an approval comment; the second review's activity is unchanged.
+      [first ? comment : "", next.editedFields ? `Edited: ${humanFields(next.editedFields)}` : ""].filter(Boolean).join(" · "), now);
   } else if (decision === "SEND_TO_HOD") {
     next = {
       ...next, status: "WITH_HOD", itpComment: comment, itpCommentBy: user.name, itpCommentAt: now,
@@ -501,13 +507,48 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
     const path = await storePoPdf(next).catch(() => "");
     if (path) next.pdfPath = path;
   }
+  if (first) {
+    // Complete the Opus task first: nothing changes unless Opus accepts the decision (spec 07 5.3).
+    const d = decision as "APPROVE" | "SEND_TO_HOD";
+    try {
+      await completePoReview(task!, poReviewOutput(user, d, comment, now, po, next), poChanges(d, po, next));
+    } catch (e) {
+      throw callbackApiError(e, sr.requestId, "PO review");
+    }
+    await writeSR(srNext, [activity], [...poOps(next), opusTaskOps.del(sr.requestId)]);
+    await simulateAfterPoReview(sr.requestId, d);
+    return { requestId: sr.requestId, poId, status: srNext.status };
+  }
   await writeSR(srNext, [activity], poOps(next));
-  await callOpus(first ? "G" : "I", {
+  await callOpus("I", {
     opusTaskId: taskId, taskType, requestId: sr.requestId, poId, decision, comment,
     ...(decision === "CANCEL" ? {} : poPayload(next)),
     decidedBy: user.name, decidedAt: now,
   });
   return { requestId: sr.requestId, poId, status: srNext.status };
+}
+
+const editedList = (po: PurchaseOrder) => po.editedFields.split(",").map((x) => x.trim()).filter(Boolean) as (keyof PurchaseOrder)[];
+
+/** The review object of the first-review Response JSON (spec 07, 6.1). */
+function poReviewOutput(user: DemoUser, decision: "APPROVE" | "SEND_TO_HOD", comment: string, at: string, before: PurchaseOrder, after: PurchaseOrder): PoReviewOutput {
+  return {
+    round: "FIRST", decision, comment,
+    reviewedBy: { name: user.name, email: user.email, role: "IT Procurement" },
+    reviewedAt: at,
+    editedFields: editedList(after).map((field) => ({ field, before: before[field], after: after[field] })),
+  };
+}
+
+/** The purchaseOrder keys the first review sets in the Response JSON (spec 07, 6.2). */
+function poChanges(decision: "APPROVE" | "SEND_TO_HOD", before: PurchaseOrder, after: PurchaseOrder): Partial<PurchaseOrder> {
+  const out: Record<string, unknown> = {};
+  for (const f of editedList(after)) out[f] = after[f];
+  if (after.vendorId !== before.vendorId) Object.assign(out, { vendorName: after.vendorName, vendorEmail: after.vendorEmail });
+  Object.assign(out, { subtotal: after.subtotal, sst: after.sst, total: after.total, status: after.status, editedFields: after.editedFields });
+  if (decision === "APPROVE") Object.assign(out, { approvedBy: after.approvedBy, approvedAt: after.approvedAt, pdfPath: after.pdfPath });
+  else Object.assign(out, { itpComment: after.itpComment, itpCommentBy: after.itpCommentBy, itpCommentAt: after.itpCommentAt });
+  return out as Partial<PurchaseOrder>;
 }
 
 function neededByInvalid(v: unknown) {

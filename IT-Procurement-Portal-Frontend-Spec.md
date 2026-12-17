@@ -148,7 +148,7 @@ The portal stores one `status` per service request (SR).
 | `SCORING` | RFQ closed; AI agent scoring | Waiting for quotes | Opus |
 | `SCORES_READY` | Opus opened the vendor-choice task with the scored options (`specs/06-spec-selectVendorForPurchaseOrder.md`); IT Procurement to choose | With IT Procurement | IT Procurement |
 | `PO_DRAFTING` | AI agent drafting the PO | With IT Procurement | Opus |
-| `PO_FIRST_REVIEW` | IT Procurement first review | With IT Procurement | IT Procurement |
+| `PO_FIRST_REVIEW` | Opus opened the PO first-review task with the drafted PO (`specs/07-spec-approvePurchaseOrder.md`); IT Procurement first review | With IT Procurement | IT Procurement |
 | `PO_WITH_HOD` | HOD revising the PO | With HOD | HOD |
 | `PO_SECOND_REVIEW` | IT Procurement second review | With IT Procurement | IT Procurement |
 | `COMPLETED` | PO approved | Completed | — |
@@ -454,11 +454,11 @@ Form in three sections, with a side panel.
 - Attached quotation file.
 - **PO total** card: qty × unit price, SST 8%, total.
 - **How the AI agent filled this** (tertiary colour): source (SR and chosen quote), plus checks such as "Price and quantity match the quote", "Quote valid until …", "Cost centre: unit price under RM 1,000", "Material code matched from '27-inch monitor'".
-- **First review:**
-  - Comment to HOD (required if sending).
-  - Buttons: **Send to HOD for revision** and **Approve PO**.
+- **First review** (`specs/07-spec-approvePurchaseOrder.md`):
+  - Comment (required if sending to the HOD, optional when approving).
+  - Buttons: **Send to HOD for revision** and **Approve PO**, only while the Opus first-review task is open (`opustask:{requestId}`); otherwise P5 says "Opus hasn't opened the PO review yet. Refresh in a moment."
   - There is no reject button.
-  - Call G.
+  - Call G (completes the off-platform task through its callback).
 - **Second review** (after the HOD):
   - Shows the HOD's revision and comment, with changed fields marked.
   - Buttons: **Cancel PO** (confirmation required) and **Approve PO**.
@@ -610,7 +610,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 | D | Send RFQ (P2) | Complete the off-platform task "Select Vendors For RFQ" through its callback (see `specs/05-spec-selectVendorsForRfq.md`) |
 | E | Close RFQ now (P3) | Close RFQ and start scoring |
 | F | Confirm vendor (P4) | Complete the off-platform task "Select Vendor for Purchase Order" through its callback (see `specs/06-spec-selectVendorForPurchaseOrder.md`) |
-| G | PO first review (P5) | Complete task `PO_FIRST_REVIEW` |
+| G | PO first review (P5) | Complete the off-platform task "Approve Purchase Order" through its callback (see `specs/07-spec-approvePurchaseOrder.md`) |
 | H | HOD sends PO revision (H3) | Complete task `PO_HOD_REVISION` |
 | I | PO second review (P5) | Complete task `PO_SECOND_REVIEW` |
 
@@ -726,36 +726,16 @@ appended. This is not flat: `vendors` is an array of objects inside the `json_st
 }
 ```
 
-**G · PO first review** (`decision`: `APPROVE` or `SEND_TO_HOD`; all PO fields are sent, including IT Procurement's edits)
+**G · PO first review** (callback of the "Approve Purchase Order" task, output `workflow_output_rownq3vj2`;
+the input JSON with a `review` object inserted and the decision applied to `purchaseOrder`, see
+`specs/07-spec-approvePurchaseOrder.md` section 6)
 
 ```json
 {
-  "opusTaskId": "task-b77e",
-  "taskType": "PO_FIRST_REVIEW",
-  "requestId": "SR-1037",
-  "poId": "PO-DEMO-0042",
-  "decision": "APPROVE",
-  "comment": "",
-  "poType": "ZIT",
-  "companyCode": "GB01",
-  "purchasingGroup": "002",
-  "vendorId": "V-100234",
-  "vendorName": "Northwind Tech Supplies",
-  "plant": "KL01",
-  "accountAssignment": "COST_CENTRE",
-  "costCentre": "IT-1100",
-  "materialCode": "MON-27-STD",
-  "quantity": 3,
-  "unitPrice": 845.00,
-  "itemDetails": "Dell P2725H 27-inch IPS monitor, height-adjustable stand, 3-year warranty",
-  "deliveryAddress": "Head office, Level 5, IT Infrastructure team",
-  "neededBy": "2026-12-30",
-  "subtotal": 2535.00,
-  "sst": 202.80,
-  "total": 2737.80,
-  "editedFields": "",
-  "decidedBy": "Priya Nair",
-  "decidedAt": "2026-12-15T12:10:00+08:00"
+  "output_data": {
+    "workflow_output_rownq3vj2": "{\"requestId\":\"SR-1037\",\"review\":{\"round\":\"FIRST\",\"decision\":\"APPROVE\",\"comment\":\"\",\"reviewedBy\":{\"name\":\"Priya Nair\", … },\"reviewedAt\":\"2026-12-15T12:10:00+08:00\",\"editedFields\":[]},\"purchaseOrder\":{\"poId\":\"PO-DEMO-0042\", … ,\"status\":\"APPROVED\", … }}"
+  },
+  "status": "success"
 }
 ```
 
@@ -817,6 +797,11 @@ scored option (`specs/06-spec-selectVendorForPurchaseOrder.md` section 3), which
 moves the SR to `SCORES_READY`. `QUOTE_OPTION_SCORED` and `TASK_CREATED (VENDOR_CHOICE)` are rejected
 with 409.
 
+**The drafted PO and its first review are not events either.** When "Create Purchase Order" has drafted
+the PO, Opus calls `POST /api/opus/tasks?taskType=PO_FIRST_REVIEW` with it
+(`specs/07-spec-approvePurchaseOrder.md` section 3), which stores the PO and moves the SR to
+`PO_FIRST_REVIEW`. `PO_DRAFTED` and `TASK_CREATED (PO_FIRST_REVIEW)` are rejected with 409.
+
 | eventType | Sent when | Portal effect |
 |---|---|---|
 | `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR (not used since spec 02) | Store AI result; activity entry |
@@ -826,7 +811,7 @@ with 409.
 | `REMINDER_SENT` | Scheduler sends a reminder | Update RFQ tracker; activity |
 | `RFQ_CLOSED` | Deadline passed, all replied, or closed by hand | Status `SCORING` |
 | `QUOTE_OPTION_SCORED` | One per quoted option (not accepted since spec 06: the options arrive in the `SCORES_READY` task) | Add a row to P4 |
-| `PO_DRAFTED` | AI agent drafts the PO | Create PO record |
+| `PO_DRAFTED` | AI agent drafts the PO (not accepted since spec 07: the PO arrives in the `PO_FIRST_REVIEW` task) | Create PO record |
 | `CASE_ENDED` | Workflow ends (completed or cancelled) | Final status; activity |
 
 `TASK_CREATED` sets the status for each task type:
@@ -837,7 +822,7 @@ with 409.
 | `REQUESTER_REVISION` | `RETURNED` (not accepted since spec 03: it arrives as the `RETURNED_R1` off-platform task) |
 | `VENDOR_SELECTION` | `SELECT_VENDORS` (not accepted since spec 05: it arrives as the `SELECT_VENDORS` off-platform task) |
 | `VENDOR_CHOICE` | `SCORES_READY` (not accepted since spec 06: it arrives as the `SCORES_READY` off-platform task) |
-| `PO_FIRST_REVIEW` | `PO_FIRST_REVIEW` |
+| `PO_FIRST_REVIEW` | `PO_FIRST_REVIEW` (not accepted since spec 07: it arrives as the `PO_FIRST_REVIEW` off-platform task) |
 | `PO_HOD_REVISION` | `PO_WITH_HOD` |
 | `PO_SECOND_REVIEW` | `PO_SECOND_REVIEW` |
 
@@ -960,7 +945,7 @@ with 409.
 }
 ```
 
-**PO_DRAFTED**
+**PO_DRAFTED** (not accepted since spec 07; kept for reference: the PO fields are the same in the `PO_FIRST_REVIEW` task's `purchaseOrder`)
 
 ```json
 {

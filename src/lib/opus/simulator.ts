@@ -4,7 +4,7 @@ import "server-only";
  * Builds the flat-JSON events that the real Opus workflows would send back after each
  * portal call, so they can be fed through the same handler as POST /api/opus/events.
  */
-import type { OpusEvent, QuoteOption, ServiceRequest } from "../types";
+import type { OpusEvent, PurchaseOrder, QuoteOption, ServiceRequest } from "../types";
 import {
   getChoice, getCompanies, getHardware, getPeople, getRfqBundle, getSR, getVendorPriority, getVendors, nextSeq,
 } from "../repo";
@@ -98,27 +98,21 @@ async function closeEvents(sr: ServiceRequest, close: { reason: "DEADLINE" | "AL
   })];
 }
 
-async function poDraftEvents(sr: ServiceRequest): Promise<OpusEvent[]> {
+/**
+ * The simulated "Create Purchase Order": drafts the PO from the chosen option. Opus sends it inside the
+ * PO first-review off-platform task (spec 07), built in tasks.ts.
+ */
+export async function simulatedDraftPo(sr: ServiceRequest): Promise<PurchaseOrder | null> {
   const choice = await getChoice(sr.requestId);
   const b = await getRfqBundle(sr.requestId);
   const opt = b?.options.find((o) => o.optionId === choice?.optionId);
-  if (!choice || !opt) return [];
-  const vendor = (await getVendors()).find((v) => v.vendorId === opt.vendorId)!;
+  if (!choice || !opt) return null;
+  const vendor = (await getVendors()).find((v) => v.vendorId === opt.vendorId);
+  if (!vendor) return null;
   const hw = (await getHardware()).find((h) => h.hardwareType === sr.hardwareType);
   const company = (await getCompanies()).find((c) => c.companyName === sr.companyName);
   const poId = `PO-DEMO-${String(await nextSeq("po")).padStart(4, "0")}`;
-  const po = draftPo(poId, sr, opt, vendor, hw, company, nowIso());
-  return [
-    ev(sr, "PO_DRAFTED", {
-      poId, poType: po.poType, companyCode: po.companyCode, purchasingGroup: po.purchasingGroup, vendorId: po.vendorId,
-      vendorName: po.vendorName, vendorEmail: po.vendorEmail, plant: po.plant, accountAssignment: po.accountAssignment,
-      costCentre: po.costCentre, materialCode: po.materialCode, quantity: po.quantity, unitPrice: po.unitPrice,
-      itemDetails: po.itemDetails, deliveryAddress: po.deliveryAddress, neededBy: po.neededBy, subtotal: po.subtotal,
-      sstRate: 0.08, sst: po.sst, total: po.total, quotationRef: po.quotationRef,
-      quotationValidUntil: po.quotationValidUntil, attachmentName: po.attachmentName, aiChecks: po.aiChecks,
-    }),
-    taskEvent(sr, "PO_FIRST_REVIEW", ITP.name, ITP.email),
-  ];
+  return draftPo(poId, sr, opt, vendor, hw, company, nowIso());
 }
 
 /** Events Opus would send after a portal → Opus call. */
@@ -152,7 +146,10 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
       }
       return closeEvents(sr, { reason: "MANUAL", closedBy: String(payload.closedBy) });
     }
-    case "F": return poDraftEvents(sr);
+    // F: the vendor choice is completed through its off-platform task; Opus answers with the
+    // PO_FIRST_REVIEW dispatch (tasks.ts, spec 07), not events.
+    case "F": return [];
+    // G: simulated after the PO first-review callback (simulateAfterPoReview, spec 07).
     case "G":
       if (payload.decision === "APPROVE") return [ev(sr, "CASE_ENDED", { outcome: "COMPLETED", reason: "PO approved in first review" })];
       return [taskEvent(sr, "PO_HOD_REVISION", sr.hodName, sr.hodEmail)];
@@ -184,10 +181,8 @@ export async function simulateAction(srId: string, action: SimAction): Promise<O
     if (!event) return [];
     return allReplied ? [event, ...(await closeEvents(sr, { reason: "ALL_REPLIED" }, event))] : [event];
   }
-  switch (sr.status) {
-    // AI_REVIEW is advanced by simulateHodTaskDispatch (tasks.ts), from the demo/simulate route.
-    // SCORING is advanced by simulateScoringTaskDispatch (tasks.ts, spec 06), from the demo/simulate route.
-    case "PO_DRAFTING": return poDraftEvents(sr);
-  }
+  // AI_REVIEW, SCORING and PO_DRAFTING are advanced by off-platform task dispatches (tasks.ts:
+  // simulateHodTaskDispatch, simulateScoringTaskDispatch, simulatePoReviewTaskDispatch), from the
+  // demo/simulate route.
   return [];
 }
