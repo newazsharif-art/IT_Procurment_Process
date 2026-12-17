@@ -77,6 +77,11 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
     throw new EventError("Quotation scores arrive with the vendor-choice off-platform task: send it to POST /api/opus/tasks?taskType=SCORES_READY", 409);
   }
 
+  // Spec 07: the drafted PO and the PO first review arrive together as an off-platform task.
+  if ((e.eventType === "TASK_CREATED" && str(e, "taskType") === "PO_FIRST_REVIEW") || e.eventType === "PO_DRAFTED") {
+    throw new EventError("The drafted PO arrives with the first-review off-platform task: send it to POST /api/opus/tasks?taskType=PO_FIRST_REVIEW", 409);
+  }
+
   const first = await markEventProcessed(String(e.eventId));
   if (!first) return { eventId: e.eventId, eventType: e.eventType, duplicate: true, requestId: sr.requestId, status: sr.status };
 
@@ -84,13 +89,6 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
   const acts: Activity[] = [];
   const extra: WriteOp[] = [];
   const next: ServiceRequest = { ...sr, updatedAt: at };
-
-  const setStatus = (s: SrStatus, actorName: string, actorType: ActorType, action: string, comment = "") => {
-    if (next.status !== s) {
-      next.status = s;
-      acts.push(activity(sr, at, actorName, actorType, action, comment));
-    }
-  };
 
   switch (e.eventType) {
     case "AI_REVIEW_COMPLETED": {
@@ -121,10 +119,10 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
         next.status = target;
         acts.push(activity(sr, at, "Opus", "OPUS", TASK_ACTION[type](sr, e), round));
       }
-      if (type === "PO_HOD_REVISION" || type === "PO_SECOND_REVIEW" || type === "PO_FIRST_REVIEW") {
+      if (type === "PO_HOD_REVISION" || type === "PO_SECOND_REVIEW") {
         const po = await getPOForSR(sr.requestId);
         if (po) {
-          const st: PurchaseOrder["status"] = type === "PO_FIRST_REVIEW" ? "FIRST_REVIEW" : type === "PO_HOD_REVISION" ? "WITH_HOD" : "SECOND_REVIEW";
+          const st: PurchaseOrder["status"] = type === "PO_HOD_REVISION" ? "WITH_HOD" : "SECOND_REVIEW";
           if (po.status !== st && po.status !== "APPROVED" && po.status !== "CANCELLED") extra.push(...poOps({ ...po, status: st }));
         }
       }
@@ -196,26 +194,7 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
       }
       break;
     }
-    case "PO_DRAFTED": {
-      const po: PurchaseOrder = {
-        poId: str(e, "poId"), requestId: sr.requestId, status: "DRAFTED", poType: str(e, "poType"),
-        companyCode: str(e, "companyCode"), purchasingGroup: str(e, "purchasingGroup"), vendorId: str(e, "vendorId"),
-        vendorName: str(e, "vendorName"), vendorEmail: str(e, "vendorEmail"), plant: str(e, "plant"),
-        accountAssignment: str(e, "accountAssignment") === "ASSET" ? "ASSET" : "COST_CENTRE",
-        costCentre: str(e, "costCentre"), materialCode: str(e, "materialCode"), quantity: num(e, "quantity"),
-        unitPrice: num(e, "unitPrice"), itemDetails: str(e, "itemDetails"), deliveryAddress: str(e, "deliveryAddress"),
-        neededBy: str(e, "neededBy"), justification: sr.justification, subtotal: num(e, "subtotal"), sst: num(e, "sst"),
-        total: num(e, "total"), quotationRef: str(e, "quotationRef"), quotationValidUntil: str(e, "quotationValidUntil"),
-        attachmentName: str(e, "attachmentName"), aiChecks: str(e, "aiChecks"), draftedAt: at, approvedBy: "",
-        approvedAt: "", pdfPath: "", itpComment: "", itpCommentBy: "", itpCommentAt: "", hodComment: "",
-        hodRevisedAt: "", hodChangedFields: "", beforeHod: null, cancelComment: "", editedFields: "",
-      };
-      if (!po.poId) throw new EventError("poId is required");
-      extra.push(...poOps(po));
-      setStatus("PO_DRAFTING", "Opus", "OPUS", "PO drafting");
-      acts.push(activity(sr, at, "AI agent", "AI_AGENT", `PO drafted · ${po.poId}`));
-      break;
-    }
+    // PO_DRAFTED is rejected above (spec 07): the PO arrives with the PO_FIRST_REVIEW dispatch.
     case "CASE_ENDED": {
       const outcome = str(e, "outcome") === "CANCELLED" ? "CANCELLED" : "COMPLETED";
       next.openTaskId = "";

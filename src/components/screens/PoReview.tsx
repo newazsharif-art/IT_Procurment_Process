@@ -16,10 +16,12 @@ type Fields = {
   quantity: string; unitPrice: string; itemDetails: string; deliveryAddress: string; neededBy: string;
 };
 
-export default function PoReview({ po, sr, vendors }: { po: PurchaseOrder; sr: ServiceRequest; vendors: Vendor[] }) {
+/** `taskOpen`: Opus's PO first-review task is open; deciding completes it (spec 07). */
+export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOrder; sr: ServiceRequest; vendors: Vendor[]; taskOpen: boolean }) {
   const router = useRouter();
   const t = useTheme().palette.m3;
-  const first = sr.status === "PO_FIRST_REVIEW";
+  const waitingForTask = sr.status === "PO_FIRST_REVIEW" && !taskOpen;
+  const first = sr.status === "PO_FIRST_REVIEW" && taskOpen;
   const second = sr.status === "PO_SECOND_REVIEW";
   const editable = first || second;
   const init: Fields = {
@@ -69,7 +71,7 @@ export default function PoReview({ po, sr, vendors }: { po: PurchaseOrder; sr: S
     router.refresh();
   }
 
-  const reviewChip = first ? "First review" : second ? "Second review" : po.status === "WITH_HOD" ? `With ${sr.hodName}` : po.status === "APPROVED" ? "Approved" : po.status === "CANCELLED" ? "Cancelled" : "Draft";
+  const reviewChip = sr.status === "PO_FIRST_REVIEW" ? "First review" : second ? "Second review" : po.status === "WITH_HOD" ? `With ${sr.hodName}` : po.status === "APPROVED" ? "Approved" : po.status === "CANCELLED" ? "Cancelled" : "Draft";
   const g3 = { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 2 } as const;
 
   return (
@@ -94,6 +96,9 @@ export default function PoReview({ po, sr, vendors }: { po: PurchaseOrder; sr: S
             )}
           </SectionCard>
         </Box>
+      )}
+      {waitingForTask && (
+        <Box sx={{ mb: 3 }}><InfoNote>Opus hasn't opened the PO review yet. Refresh in a moment.</InfoNote></Box>
       )}
       {po.status === "WITH_HOD" && (
         <Box sx={{ mb: 3 }}><InfoNote tone="warning" icon="schedule">Sent to {sr.hodName} for revision on {fmtDateTime(po.itpCommentAt)}: “{po.itpComment}”. You'll review it again when it comes back.</InfoNote></Box>
@@ -149,8 +154,8 @@ export default function PoReview({ po, sr, vendors }: { po: PurchaseOrder; sr: S
 
           {first && (
             <SectionCard title="Your decision · first review" icon="gavel" id="dec-h">
-              <TextField label="Comment to HOD" multiline minRows={2} value={comment} onChange={(e) => { setComment(e.target.value); setFieldErr({}); }}
-                error={!!fieldErr.comment} helperText={fieldErr.comment ?? `Required if you send it to ${sr.hodName}. The HOD can change only delivery address, needed by and justification.`} />
+              <TextField label="Comment" multiline minRows={2} value={comment} onChange={(e) => { setComment(e.target.value); setFieldErr({}); }}
+                error={!!fieldErr.comment} helperText={fieldErr.comment ?? `Required if you send it to ${sr.hodName}. Optional when you approve. The HOD can change only delivery address, needed by and justification.`} />
               <Stack direction="row" justifyContent="flex-end" gap={1} sx={{ mt: 2 }}>
                 <Button variant="text" onClick={() => decide("SEND_TO_HOD")} disabled={!!busy} startIcon={busy === "SEND_TO_HOD" ? <CircularProgress size={16} /> : <Icon name="forward" size={18} />}>Send to HOD for revision</Button>
                 <Button variant="contained" onClick={() => decide("APPROVE")} disabled={!!busy} startIcon={busy === "APPROVE" ? <CircularProgress size={16} color="inherit" /> : <Icon name="task_alt" size={18} />}>Approve PO</Button>
