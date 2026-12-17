@@ -7,7 +7,7 @@ import "server-only";
  * Specs: 02-spec-approveServiceRequestR1 (WITH_HOD_R1), 03-spec-reviseServiceRequestR1 (RETURNED_R1),
  * 04-spec-approveServiceRequestR2 (WITH_HOD_R2), 05-spec-selectVendorsForRfq (SELECT_VENDORS),
  * 06-spec-selectVendorForPurchaseOrder (SCORES_READY), 07-spec-approvePurchaseOrder (PO_FIRST_REVIEW),
- * 08-spec-revisePurchaseOrder (PO_WITH_HOD).
+ * 08-spec-revisePurchaseOrder (PO_WITH_HOD), 09-spec-approvePurchaseOrderR2 (PO_SECOND_REVIEW).
  * Off-platform task docs: https://developer.opus.com/tasks/off-platform-task
  */
 import type { Activity, AiDecision, OpusTask, PurchaseOrder, QuoteOption, ServiceRequest, TaskType } from "../types";
@@ -18,7 +18,7 @@ import type { WriteOp } from "../store/kv";
 import { completeOffPlatformTask, opusHost, opusMode } from "./client";
 import { EventError, handleOpusEvent } from "./events";
 import { simulateCall, simulatedAiResult, simulatedDraftPo, simulatedScoredOptions } from "./simulator";
-import { approvedSrJson, poSentToHodJson, srCaseFields } from "./fields";
+import { approvedSrJson, poRevisedJson, poSentToHodJson, srCaseFields } from "./fields";
 import { nowIso } from "../format";
 import { rfqEmailHtml } from "../html";
 import { accountAssignmentFor, poTotals } from "../rules";
@@ -27,7 +27,7 @@ import { accountAssignmentFor, poTotals } from "../rules";
  * Which off-platform task a dispatch is for: the taskType query parameter of the webhook URL
  * (POST /api/opus/tasks?taskType=WITH_HOD_R1). Opus does not say it in the body.
  */
-export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS", "SCORES_READY", "PO_FIRST_REVIEW", "PO_WITH_HOD"] as const;
+export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS", "SCORES_READY", "PO_FIRST_REVIEW", "PO_WITH_HOD", "PO_SECOND_REVIEW"] as const;
 export type DispatchTaskType = (typeof DISPATCH_TASK_TYPES)[number];
 
 /**
@@ -72,6 +72,11 @@ export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; ca
     node: "Purchase Order Revision", srInput: "workflow_input_2i37gd1ee",
     caseInput: "workflow_input_livu6lcii", output: "workflow_output_nj1t6dsu5", taskType: "PO_HOD_REVISION", revisionRound: -1,
   },
+  // spec 09: "Approve Purchase Order - Round 2", IT Procurement's second review after the HOD's revision
+  PO_SECOND_REVIEW: {
+    node: "Approve Purchase Order - Round 2", srInput: "workflow_input_6e3o96o49",
+    caseInput: "workflow_input_0qtp672qu", output: "workflow_output_hbgcefghl", taskType: "PO_SECOND_REVIEW", revisionRound: -1,
+  },
 };
 
 /** The task config for a stored task, from its task type and round. */
@@ -80,6 +85,7 @@ const taskConfigFor = (t: OpusTask) =>
     : t.taskType === "VENDOR_CHOICE" ? TASKS.SCORES_READY
     : t.taskType === "PO_FIRST_REVIEW" ? TASKS.PO_FIRST_REVIEW
     : t.taskType === "PO_HOD_REVISION" ? TASKS.PO_WITH_HOD
+    : t.taskType === "PO_SECOND_REVIEW" ? TASKS.PO_SECOND_REVIEW
     : t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
 
 /** Whether the stored task is the HOD review for the SR's current round (spec 02 5.1, spec 04 5.1). */
@@ -97,6 +103,9 @@ export const isPoReviewTask = (t: OpusTask | null) => !!t && t.taskType === "PO_
 
 /** Whether the stored task is the HOD's PO revision task (spec 08 5.1). */
 export const isPoRevisionTask = (t: OpusTask | null) => !!t && t.taskType === "PO_HOD_REVISION";
+
+/** Whether the stored task is the PO second-review task (spec 09 5.1). */
+export const isPoSecondReviewTask = (t: OpusTask | null) => !!t && t.taskType === "PO_SECOND_REVIEW";
 
 /** The RFQ email Opus drafted (emailDraft in the task's input), "" if none. Server-side only. */
 export function opusEmailDraft(t: OpusTask): string {
@@ -214,7 +223,14 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
   let next: ServiceRequest;
   let acts: Activity[];
   const extra: WriteOp[] = [];
-  if (taskType === "PO_WITH_HOD") {
+  if (taskType === "PO_SECOND_REVIEW") {
+    // PO_SECOND_REVIEW (spec 09): the HOD sent the revision; IT Procurement approves or cancels the PO.
+    if (sr.status !== "PO_SECOND_REVIEW") throw new EventError(`${requestId} is not waiting for the PO second review`, 409);
+    await checkPoRevised(d.sr, sr);
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    next = { ...sr, openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts = [{ requestId, at, actorName: "Opus", actorType: "OPUS", action: "PO sent to IT Procurement for second review", comment: "" }];
+  } else if (taskType === "PO_WITH_HOD") {
     // PO_WITH_HOD (spec 08): IT Procurement sent the PO to the HOD in the first review; the HOD revises it.
     if (sr.status !== "PO_WITH_HOD") throw new EventError(`${requestId} is not waiting for a PO revision`, 409);
     await checkPoSentToHod(d.sr, sr);
@@ -415,6 +431,24 @@ async function checkPoSentToHod(input: Record<string, unknown>, sr: ServiceReque
   if (!isObj(review) || String(review.decision ?? "").trim().toUpperCase() !== "SEND_TO_HOD") {
     throw new EventError(`${sr.requestId} was not sent to the HOD for revision`, 409);
   }
+  await checkInputPo(input, sr, "WITH_HOD", (poId) => `${poId} is not with the HOD`);
+}
+
+/**
+ * Checks the input of a PO_SECOND_REVIEW dispatch: the HOD revision's Response JSON for the SR's PO,
+ * with decision SUBMIT_REVISION (spec 09 3.3, 3.4). As for the revision, the stored PO stays the
+ * source of truth.
+ */
+async function checkPoRevised(input: Record<string, unknown>, sr: ServiceRequest): Promise<void> {
+  const revision = input.revision;
+  if (!isObj(revision) || String(revision.decision ?? "").trim().toUpperCase() !== "SUBMIT_REVISION") {
+    throw new EventError(`${sr.requestId} was not revised by the HOD`, 409);
+  }
+  await checkInputPo(input, sr, "SECOND_REVIEW", (poId) => `${poId} is not waiting for the second review`);
+}
+
+/** The purchaseOrder of a PO task input must be the SR's stored PO, in the given status. */
+async function checkInputPo(input: Record<string, unknown>, sr: ServiceRequest, status: PurchaseOrder["status"], wrongStatus: (poId: string) => string): Promise<void> {
   const p = input.purchaseOrder;
   if (!isObj(p)) throw new EventError("No purchase order", 422);
   const poId = String(p.poId ?? "").trim();
@@ -423,7 +457,7 @@ async function checkPoSentToHod(input: Record<string, unknown>, sr: ServiceReque
   if (poRequest && poRequest !== sr.requestId) throw new EventError("The purchase order is for another request", 422);
   const po = await getPOForSR(sr.requestId);
   if (!po || po.poId !== poId) throw new EventError(`${poId} is not the PO of ${sr.requestId}`, 409);
-  if (po.status !== "WITH_HOD") throw new EventError(`${poId} is not with the HOD`, 409);
+  if (po.status !== status) throw new EventError(wrongStatus(poId), 409);
   for (const k of ["deliveryAddress", "neededBy", "justification"] as const) {
     if (p[k] !== undefined && p[k] !== null && String(p[k]).trim() !== po[k].trim()) {
       console.warn(`${sr.requestId}: Opus PO ${k} differs from the portal's ${poId}; using the portal's`);
@@ -565,6 +599,42 @@ export async function completePoRevision(task: OpusTask, revision: PoRevisionOut
   const response = JSON.stringify(out);
   await completeOffPlatformTask(
     "H", "Complete task PO_HOD_REVISION",
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+/** The secondReview object of the PO second-review Response JSON (spec 09, 6.1). */
+export interface PoSecondReviewOutput {
+  round: "SECOND";
+  decision: "APPROVE" | "CANCEL";
+  comment: string;
+  reviewedBy: { name: string; email: string; role: "IT Procurement" };
+  reviewedAt: string;
+  editedFields: { field: string; before: unknown; after: unknown }[];
+}
+
+/**
+ * Completes the PO second-review task: Response JSON = the input JSON exactly as Opus sent it, with
+ * secondReview inserted after revision (after review, or requestId, if there is none) and the keys in
+ * poChanges set in place on purchaseOrder (spec 09, 6). Not flat: secondReview and purchaseOrder are
+ * objects inside the json_string. Throws OpusCallbackError if Opus does not accept it.
+ */
+export async function completePoSecondReview(task: OpusTask, secondReview: PoSecondReviewOutput, poChanges: Partial<PurchaseOrder>): Promise<string> {
+  const received = parseJsonValue(task.srInput)?.obj ?? {};
+  const after = "revision" in received ? "revision" : "review" in received ? "review" : "requestId";
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(received)) {
+    if (k === "secondReview") continue;
+    out[k] = v;
+    if (k === after) out.secondReview = secondReview;
+  }
+  if (!("secondReview" in out)) out.secondReview = secondReview;
+  out.purchaseOrder = { ...(isObj(received.purchaseOrder) ? received.purchaseOrder : {}), ...poChanges };
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "I", "Complete task PO_SECOND_REVIEW",
     { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
     { [taskConfigFor(task).output]: response },
   );
@@ -721,12 +791,37 @@ export async function simulatePoRevisionTaskDispatch(requestId: string, reviewRe
 }
 
 /**
- * Simulated mode only: what the workflow does after the HOD's PO revision (spec 08 7). The second
- * review ("Approve Purchase Order - Round 2") is still a TASK_CREATED event until its own spec.
+ * Simulated mode only: what the workflow does after the HOD's PO revision (spec 08 7, spec 09 7):
+ * "Approve Purchase Order - Round 2" is dispatched with the revision's Response JSON.
  */
-export async function simulateAfterPoRevision(requestId: string) {
+export async function simulateAfterPoRevision(requestId: string, revisionResponse: string) {
+  await simulatePoSecondReviewTaskDispatch(requestId, revisionResponse);
+}
+
+/**
+ * Simulated mode only: Opus dispatches the PO second-review task (spec 09) once the HOD has sent the
+ * revision (SR in PO_SECOND_REVIEW with no task). Its input is the revision's Response JSON; without
+ * one (e.g. an SR moved there by an old event) it is rebuilt from the stored PO.
+ */
+export async function simulatePoSecondReviewTaskDispatch(requestId: string, revisionResponse = ""): Promise<string[]> {
+  if (opusMode() === "live") return [];
+  const sr = await getSR(requestId);
+  if (!sr || sr.status !== "PO_SECOND_REVIEW" || (await getOpusTask(requestId))) return [];
+  let input = parseJsonValue(revisionResponse)?.obj;
+  if (!input) {
+    const po = await getPOForSR(requestId);
+    if (!po) return [];
+    const reviewer = (await getPeople()).find((p) => p.name === po.itpCommentBy);
+    input = poRevisedJson(po, reviewer?.email ?? "", { name: sr.hodName, email: sr.hodEmail });
+  }
+  await handleTaskDispatch("PO_SECOND_REVIEW", simDispatch("PO_SECOND_REVIEW", requestId, JSON.stringify(input), sr.opusCaseId));
+  return ["PO_SECOND_REVIEW task dispatched"];
+}
+
+/** Simulated mode only: after the PO second-review callback, the case ends (spec 09 7). */
+export async function simulateAfterPoSecondReview(requestId: string, decision: "APPROVE" | "CANCEL") {
   if (opusMode() === "live") return;
-  const events = await simulateCall("H", { requestId });
+  const events = await simulateCall("I", { requestId, decision });
   for (const e of events) await handleOpusEvent(e);
 }
 

@@ -11,8 +11,9 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReview, completePoReview, completePoRevision, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask,
-  isHodTaskFor, isPoReviewTask, isPoRevisionTask, isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterPoReview, simulateAfterPoRevision,
+  completeHodReview, completePoReview, completePoRevision, completePoSecondReview, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask,
+  isHodTaskFor, isPoReviewTask, isPoRevisionTask, isPoSecondReviewTask, isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterPoReview,
+  simulateAfterPoRevision, simulateAfterPoSecondReview,
   simulateAfterRequesterRevisionR1, simulateAfterVendorChoice, simulateAfterVendorSelection, simulateHodTaskDispatch,
   simulateScoringTaskDispatch, type PoReviewOutput, type PoRevisionOutput,
 } from "./opus/tasks";
@@ -219,7 +220,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
 }
 
 /** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
-function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice" | "PO review" | "PO revision"): unknown {
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice" | "PO review" | "PO revision" | "PO second review"): unknown {
   if (!(e instanceof OpusCallbackError)) return e;
   console.error(`Opus task callback for ${srId} failed: ${e.message}`);
   if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
@@ -451,16 +452,6 @@ async function applyItpEdits(po: PurchaseOrder, edits: Partial<PurchaseOrder>) {
   return next;
 }
 
-function poPayload(po: PurchaseOrder) {
-  return {
-    poType: po.poType, companyCode: po.companyCode, purchasingGroup: po.purchasingGroup, vendorId: po.vendorId,
-    vendorName: po.vendorName, plant: po.plant, accountAssignment: po.accountAssignment, costCentre: po.costCentre,
-    materialCode: po.materialCode, quantity: po.quantity, unitPrice: po.unitPrice, itemDetails: po.itemDetails,
-    deliveryAddress: po.deliveryAddress, neededBy: po.neededBy, subtotal: po.subtotal, sst: po.sst, total: po.total,
-    editedFields: po.editedFields,
-  };
-}
-
 export async function poReview(user: DemoUser, poId: string, decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL", comment: string, edits: Partial<PurchaseOrder>) {
   const po = await getPO(poId);
   if (!po) throw new ApiError(404, "PO not found");
@@ -473,14 +464,13 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
   if (second && decision === "SEND_TO_HOD") throw new ApiError(422, "In the second review you can approve or cancel the PO.");
   comment = (comment ?? "").trim();
   if (decision === "SEND_TO_HOD" && !comment) throw new ApiError(422, "A comment to the HOD is required", { comment: "Tell the HOD what to revise" });
+  if (decision === "CANCEL" && !comment) throw new ApiError(422, "A comment is required to cancel the PO", { comment: "Say why the PO is cancelled" });
   if (decision === "SEND_TO_HOD" && neededByInvalid(edits.neededBy)) throw new ApiError(422, "Check the needed-by date", { neededBy: "Choose a date later than today" });
-  // Spec 07: the first review completes Opus's off-platform task, so the task must be open.
-  const task = first ? await getOpusTask(sr.requestId) : null;
-  if (first && !isPoReviewTask(task)) throw new ApiError(409, `${poId} is not waiting for your review`);
+  // Specs 07 and 09: each review completes Opus's off-platform task, so the task must be open.
+  const task = await getOpusTask(sr.requestId);
+  if (first ? !isPoReviewTask(task) : !isPoSecondReviewTask(task)) throw new ApiError(409, `${poId} is not waiting for your review`);
 
   const now = nowIso();
-  const taskId = sr.openTaskId;
-  const taskType = first ? "PO_FIRST_REVIEW" : "PO_SECOND_REVIEW";
   let next = decision === "CANCEL" ? { ...po } : await applyItpEdits(po, edits);
   let srNext: ServiceRequest;
   let activity: Activity;
@@ -489,8 +479,8 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
     next = { ...next, status: "APPROVED", approvedBy: user.name, approvedAt: now };
     srNext = { ...sr, status: "COMPLETED", openTaskId: "", openTaskType: "", updatedAt: now };
     activity = act(sr, user.name, `PO approved by ${user.name} · ${poId}`,
-      // Spec 07: the first review may carry an approval comment; the second review's activity is unchanged.
-      [first ? comment : "", next.editedFields ? `Edited: ${humanFields(next.editedFields)}` : ""].filter(Boolean).join(" · "), now);
+      // Specs 07 and 09: either review may carry an approval comment.
+      [comment, next.editedFields ? `Edited: ${humanFields(next.editedFields)}` : ""].filter(Boolean).join(" · "), now);
   } else if (decision === "SEND_TO_HOD") {
     next = {
       ...next, status: "WITH_HOD", itpComment: comment, itpCommentBy: user.name, itpCommentAt: now,
@@ -507,12 +497,13 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
     const path = await storePoPdf(next).catch(() => "");
     if (path) next.pdfPath = path;
   }
+  // Complete the Opus task first: nothing changes unless Opus accepts the decision (spec 07 5.3, spec 09 5.3).
+  const reviewOut = poReviewOutput(user, decision, comment, now, po, next);
   if (first) {
-    // Complete the Opus task first: nothing changes unless Opus accepts the decision (spec 07 5.3).
     const d = decision as "APPROVE" | "SEND_TO_HOD";
     let response: string;
     try {
-      response = await completePoReview(task!, poReviewOutput(user, d, comment, now, po, next), poChanges(d, po, next));
+      response = await completePoReview(task!, { round: "FIRST", decision: d, ...reviewOut }, poChanges(decision, po, next));
     } catch (e) {
       throw callbackApiError(e, sr.requestId, "PO review");
     }
@@ -520,29 +511,35 @@ export async function poReview(user: DemoUser, poId: string, decision: "APPROVE"
     await simulateAfterPoReview(sr.requestId, d, response);
     return { requestId: sr.requestId, poId, status: srNext.status };
   }
-  await writeSR(srNext, [activity], poOps(next));
-  await callOpus("I", {
-    opusTaskId: taskId, taskType, requestId: sr.requestId, poId, decision, comment,
-    ...(decision === "CANCEL" ? {} : poPayload(next)),
-    decidedBy: user.name, decidedAt: now,
-  });
+  const d = decision as "APPROVE" | "CANCEL";
+  try {
+    await completePoSecondReview(task!, { round: "SECOND", decision: d, ...reviewOut }, poChanges(decision, po, next));
+  } catch (e) {
+    throw callbackApiError(e, sr.requestId, "PO second review");
+  }
+  await writeSR(srNext, [activity], [...poOps(next), opusTaskOps.del(sr.requestId)]);
+  await simulateAfterPoSecondReview(sr.requestId, d);
   return { requestId: sr.requestId, poId, status: srNext.status };
 }
 
 const editedList = (po: PurchaseOrder) => po.editedFields.split(",").map((x) => x.trim()).filter(Boolean) as (keyof PurchaseOrder)[];
 
-/** The review object of the first-review Response JSON (spec 07, 6.1). */
-function poReviewOutput(user: DemoUser, decision: "APPROVE" | "SEND_TO_HOD", comment: string, at: string, before: PurchaseOrder, after: PurchaseOrder): PoReviewOutput {
+/**
+ * The review (first) or secondReview (second) object of the Response JSON, without round and decision
+ * (spec 07 6.1, spec 09 6.1). A cancel discards the edits, so its editedFields is [].
+ */
+function poReviewOutput(user: DemoUser, decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL", comment: string, at: string, before: PurchaseOrder, after: PurchaseOrder): Omit<PoReviewOutput, "round" | "decision"> {
   return {
-    round: "FIRST", decision, comment,
+    comment,
     reviewedBy: { name: user.name, email: user.email, role: "IT Procurement" },
     reviewedAt: at,
-    editedFields: editedList(after).map((field) => ({ field, before: before[field], after: after[field] })),
+    editedFields: decision === "CANCEL" ? [] : editedList(after).map((field) => ({ field, before: before[field], after: after[field] })),
   };
 }
 
-/** The purchaseOrder keys the first review sets in the Response JSON (spec 07, 6.2). */
-function poChanges(decision: "APPROVE" | "SEND_TO_HOD", before: PurchaseOrder, after: PurchaseOrder): Partial<PurchaseOrder> {
+/** The purchaseOrder keys a review sets in the Response JSON (spec 07 6.2, spec 09 6.2). */
+function poChanges(decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL", before: PurchaseOrder, after: PurchaseOrder): Partial<PurchaseOrder> {
+  if (decision === "CANCEL") return { status: after.status, cancelComment: after.cancelComment };
   const out: Record<string, unknown> = {};
   for (const f of editedList(after)) out[f] = after[f];
   if (after.vendorId !== before.vendorId) Object.assign(out, { vendorName: after.vendorName, vendorEmail: after.vendorEmail });
@@ -607,15 +604,16 @@ export async function hodPoRevision(user: DemoUser, poId: string, input: { deliv
     status: next.status, hodComment: next.hodComment, hodRevisedAt: next.hodRevisedAt,
     hodChangedFields: next.hodChangedFields, beforeHod: next.beforeHod,
   });
+  let response: string;
   try {
-    await completePoRevision(task!, revision, changes as Partial<PurchaseOrder>);
+    response = await completePoRevision(task!, revision, changes as Partial<PurchaseOrder>);
   } catch (e) {
     throw callbackApiError(e, sr.requestId, "PO revision");
   }
   await writeSR({ ...sr, status: "PO_SECOND_REVIEW", openTaskId: "", openTaskType: "", updatedAt: now },
     [act(sr, user.name, `PO revised by ${user.name}`, [comment, changed.length ? `Changed: ${humanFields(changed.join(","))}` : "No field changes"].filter(Boolean).join(" · "), now)],
     [...poOps(next), opusTaskOps.del(sr.requestId)]);
-  await simulateAfterPoRevision(sr.requestId);
+  await simulateAfterPoRevision(sr.requestId, response);
   return { requestId: sr.requestId, poId, status: "PO_SECOND_REVIEW" };
 }
 

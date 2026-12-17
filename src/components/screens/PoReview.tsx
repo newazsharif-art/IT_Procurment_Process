@@ -20,9 +20,11 @@ type Fields = {
 export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOrder; sr: ServiceRequest; vendors: Vendor[]; taskOpen: boolean }) {
   const router = useRouter();
   const t = useTheme().palette.m3;
-  const waitingForTask = sr.status === "PO_FIRST_REVIEW" && !taskOpen;
+  // Specs 07 and 09: a review can be decided only once Opus has opened its off-platform task.
+  const inSecond = sr.status === "PO_SECOND_REVIEW";
+  const waitingForTask = (sr.status === "PO_FIRST_REVIEW" || inSecond) && !taskOpen;
   const first = sr.status === "PO_FIRST_REVIEW" && taskOpen;
-  const second = sr.status === "PO_SECOND_REVIEW";
+  const second = inSecond && taskOpen;
   const editable = first || second;
   const init: Fields = {
     poType: po.poType, companyCode: po.companyCode, purchasingGroup: po.purchasingGroup, vendorId: po.vendorId, plant: po.plant,
@@ -61,6 +63,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
 
   async function decide(decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL") {
     if (decision === "SEND_TO_HOD" && !comment.trim()) { setFieldErr({ comment: "A comment to the HOD is required" }); return; }
+    if (decision === "CANCEL" && !comment.trim()) { setConfirmCancel(false); setFieldErr({ comment: "Say why the PO is cancelled" }); return; }
     setBusy(decision); setErr(null); setConfirmCancel(false);
     const fields = { ...f, quantity: qty, unitPrice: price };
     const { ok, data } = await postJson(`/api/po/${po.poId}/review`, { decision, comment, fields });
@@ -71,7 +74,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
     router.refresh();
   }
 
-  const reviewChip = sr.status === "PO_FIRST_REVIEW" ? "First review" : second ? "Second review" : po.status === "WITH_HOD" ? `With ${sr.hodName}` : po.status === "APPROVED" ? "Approved" : po.status === "CANCELLED" ? "Cancelled" : "Draft";
+  const reviewChip = sr.status === "PO_FIRST_REVIEW" ? "First review" : inSecond ? "Second review" : po.status === "WITH_HOD" ? `With ${sr.hodName}` : po.status === "APPROVED" ? "Approved" : po.status === "CANCELLED" ? "Cancelled" : "Draft";
   const g3 = { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 2 } as const;
 
   return (
@@ -83,7 +86,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
         subtitle={`${sr.hardwareType} × ${sr.quantity} for ${sr.requesterName}, ${sr.departmentName} · drafted ${fmtDateTime(po.draftedAt)}`}
         actions={po.status === "APPROVED" ? <LinkButton href={`/itp/po/${po.poId}/pdf`} icon="picture_as_pdf">View PDF</LinkButton> : undefined}
       />
-      {second && (
+      {inSecond && (
         <Box sx={{ mb: 3 }}>
           <SectionCard title={`Back from ${sr.hodName}`} icon="reply" tone="info" dense>
             <Typography variant="body1">“{po.hodComment || "No comment"}”</Typography>
@@ -98,7 +101,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
         </Box>
       )}
       {waitingForTask && (
-        <Box sx={{ mb: 3 }}><InfoNote>Opus hasn't opened the PO review yet. Refresh in a moment.</InfoNote></Box>
+        <Box sx={{ mb: 3 }}><InfoNote>Opus hasn't opened the PO {inSecond ? "second review" : "review"} yet. Refresh in a moment.</InfoNote></Box>
       )}
       {po.status === "WITH_HOD" && (
         <Box sx={{ mb: 3 }}><InfoNote tone="warning" icon="schedule">Sent to {sr.hodName} for revision on {fmtDateTime(po.itpCommentAt)}: “{po.itpComment}”. You'll review it again when it comes back.</InfoNote></Box>
@@ -164,9 +167,10 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
           )}
           {second && (
             <SectionCard title="Your decision · second review" icon="gavel" id="dec-h">
-              <TextField label="Comment (optional)" multiline minRows={2} value={comment} onChange={(e) => setComment(e.target.value)} />
+              <TextField label="Comment" multiline minRows={2} value={comment} onChange={(e) => { setComment(e.target.value); setFieldErr({}); }}
+                error={!!fieldErr.comment} helperText={fieldErr.comment ?? "Required if you cancel the PO. Optional when you approve."} />
               <Stack direction="row" justifyContent="flex-end" gap={1} sx={{ mt: 2 }}>
-                <Button variant="text" color="error" onClick={() => setConfirmCancel(true)} disabled={!!busy} startIcon={busy === "CANCEL" ? <CircularProgress size={16} /> : <Icon name="cancel" size={18} />}>Cancel PO</Button>
+                <Button variant="text" color="error" onClick={() => { if (!comment.trim()) { setFieldErr({ comment: "Say why the PO is cancelled" }); return; } setConfirmCancel(true); }} disabled={!!busy} startIcon={busy === "CANCEL" ? <CircularProgress size={16} /> : <Icon name="cancel" size={18} />}>Cancel PO</Button>
                 <Button variant="contained" onClick={() => decide("APPROVE")} disabled={!!busy} startIcon={busy === "APPROVE" ? <CircularProgress size={16} color="inherit" /> : <Icon name="task_alt" size={18} />}>Approve PO</Button>
               </Stack>
             </SectionCard>

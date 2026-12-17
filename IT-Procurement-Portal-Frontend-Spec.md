@@ -92,7 +92,7 @@ Opus does the automated work: AI review of the request, RFQ emails, reminders, r
 - **Fast handlers.** Every handler finishes quickly; long work (scoring, drafting) happens in Opus, not in the portal.
 
 - **The portal data store is the source of truth for what the UI shows.** Opus pushes events to the portal, and the portal stores them.
-- **Every human decision is an Opus off-platform task.** When Opus needs a person, it sends a `TASK_CREATED` event with a task id. The person acts in the portal, and the portal completes the task by calling Opus's callback with the decision.
+- **Every human decision is an Opus off-platform task.** When Opus needs a person, it calls `POST /api/opus/tasks?taskType=…` with the task's input and a callback (specs 02 to 09). The person acts in the portal, and the portal completes the task by calling Opus's callback with the decision.
 - **All JSON between the portal and Opus is flat:** one object, no nested objects. Lists are sent as comma-separated strings.
 
 ## 4. Roles and demo login
@@ -150,7 +150,7 @@ The portal stores one `status` per service request (SR).
 | `PO_DRAFTING` | AI agent drafting the PO | With IT Procurement | Opus |
 | `PO_FIRST_REVIEW` | Opus opened the PO first-review task with the drafted PO (`specs/07-spec-approvePurchaseOrder.md`); IT Procurement first review | With IT Procurement | IT Procurement |
 | `PO_WITH_HOD` | Sent to the HOD; HOD revises the PO once Opus opens the "Purchase Order Revision" task (`specs/08-spec-revisePurchaseOrder.md`) | With HOD | HOD |
-| `PO_SECOND_REVIEW` | IT Procurement second review | With IT Procurement | IT Procurement |
+| `PO_SECOND_REVIEW` | HOD sent the revision; IT Procurement second review once Opus opens the "Approve Purchase Order - Round 2" task (`specs/09-spec-approvePurchaseOrderR2.md`) | With IT Procurement | IT Procurement |
 | `COMPLETED` | PO approved | Completed | — |
 | `CANCELLED` | Returned twice by the HOD, or PO cancelled in second review | Cancelled | — |
 
@@ -460,10 +460,11 @@ Form in three sections, with a side panel.
   - Buttons: **Send to HOD for revision** and **Approve PO**, only while the Opus first-review task is open (`opustask:{requestId}`); otherwise P5 says "Opus hasn't opened the PO review yet. Refresh in a moment."
   - There is no reject button.
   - Call G (completes the off-platform task through its callback).
-- **Second review** (after the HOD):
+- **Second review** (after the HOD, `specs/09-spec-approvePurchaseOrderR2.md`):
   - Shows the HOD's revision and comment, with changed fields marked.
-  - Buttons: **Cancel PO** (confirmation required) and **Approve PO**.
-  - Call I.
+  - Comment (required if cancelling, optional when approving).
+  - Buttons: **Cancel PO** (confirmation required) and **Approve PO**, only while the Opus second-review task is open (`opustask:{requestId}`); otherwise P5 says "Opus hasn't opened the PO second review yet. Refresh in a moment."
+  - Call I (completes the off-platform task through its callback). Cancel discards any field edits.
 - On approve, the status becomes `COMPLETED` and the portal generates the PDF (P6).
 
 ### P6 · PO PDF preview
@@ -495,7 +496,7 @@ Form in three sections, with a side panel.
 8. *(Removed by `specs/06-spec-selectVendorForPurchaseOrder.md`: choosing a vendor no longer needs a reason.)*
 9. **PO first review:** IT Procurement either approves (with any edits) or sends it to the HOD. It can't reject.
 10. **HOD on a PO** may change only Delivery address, Needed by and Justification, and add a comment. It may not change vendor, item, quantity, price, codes or account assignment.
-11. **PO second review:** approve or cancel.
+11. **PO second review:** approve or cancel. A comment is required to cancel.
 12. **Account assignment:** unit price ≥ RM 1,000 → Asset; below → Cost centre. The Finance asset-number step is out of scope.
 13. **SST** is 8% of the subtotal.
 14. **No notifications.** Users see their items on their dashboards.
@@ -613,7 +614,7 @@ The vendor list on P2 is built as hardware type → `category` from `ref:hardwar
 | F | Confirm vendor (P4) | Complete the off-platform task "Select Vendor for Purchase Order" through its callback (see `specs/06-spec-selectVendorForPurchaseOrder.md`) |
 | G | PO first review (P5) | Complete the off-platform task "Approve Purchase Order" through its callback (see `specs/07-spec-approvePurchaseOrder.md`) |
 | H | HOD sends PO revision (H3) | Complete the off-platform task "Purchase Order Revision" through its callback (see `specs/08-spec-revisePurchaseOrder.md`) |
-| I | PO second review (P5) | Complete task `PO_SECOND_REVIEW` |
+| I | PO second review (P5) | Complete the off-platform task "Approve Purchase Order - Round 2" through its callback (see `specs/09-spec-approvePurchaseOrderR2.md`) |
 
 **A · Submit request**
 
@@ -754,18 +755,18 @@ inserted after `review` and the revision applied to `purchaseOrder`, see
 }
 ```
 
-**I · PO second review** (`decision`: `APPROVE` or `CANCEL`; on approve, all PO fields are sent as in G)
+**I · PO second review** (callback of the "Approve Purchase Order - Round 2" task, output
+`workflow_output_hbgcefghl`; the input JSON (the revision's Response JSON) with a `secondReview` object
+inserted after `revision` and the decision applied to `purchaseOrder`: `APPROVE` sets `status APPROVED`,
+`approvedBy`, `approvedAt`, `pdfPath` and any edits; `CANCEL` sets `status CANCELLED` and `cancelComment`.
+See `specs/09-spec-approvePurchaseOrderR2.md` section 6)
 
 ```json
 {
-  "opusTaskId": "task-d921",
-  "taskType": "PO_SECOND_REVIEW",
-  "requestId": "SR-1036",
-  "poId": "PO-DEMO-0041",
-  "decision": "CANCEL",
-  "comment": "The team will reuse the docks from Site Office A instead.",
-  "decidedBy": "Priya Nair",
-  "decidedAt": "2026-12-15T14:30:00+08:00"
+  "output_data": {
+    "workflow_output_hbgcefghl": "{\"requestId\":\"SR-1036\",\"review\":{ … },\"revision\":{ … },\"secondReview\":{\"round\":\"SECOND\",\"decision\":\"CANCEL\",\"comment\":\"The team will reuse the docks from Site Office A instead.\",\"reviewedBy\":{\"name\":\"Priya Nair\", … },\"reviewedAt\":\"2026-12-15T14:30:00+08:00\",\"editedFields\":[]},\"purchaseOrder\":{\"poId\":\"PO-DEMO-0041\", … ,\"status\":\"CANCELLED\", … ,\"cancelComment\":\"The team will reuse the docks from Site Office A instead.\", … }}"
+  },
+  "status": "success"
 }
 ```
 
@@ -804,10 +805,16 @@ the PO, Opus calls `POST /api/opus/tasks?taskType=PO_FIRST_REVIEW` with it
 (`specs/08-spec-revisePurchaseOrder.md` section 3), which opens H3 for the HOD.
 `TASK_CREATED (PO_HOD_REVISION)` is rejected with 409.
 
+**The PO second review is not an event either.** When the HOD sends the revision, Opus calls
+`POST /api/opus/tasks?taskType=PO_SECOND_REVIEW` with the revision's Response JSON
+(`specs/09-spec-approvePurchaseOrderR2.md` section 3), which opens the second review on P5.
+`TASK_CREATED (PO_SECOND_REVIEW)` is rejected with 409, so since spec 09 no task type is accepted as
+`TASK_CREATED`.
+
 | eventType | Sent when | Portal effect |
 |---|---|---|
 | `AI_REVIEW_COMPLETED` | AI agent finishes checking the SR (not used since spec 02) | Store AI result; activity entry |
-| `TASK_CREATED` | Opus waits for a person | Store `opusTaskId` and `taskType`; set status; item appears in that person's pending list |
+| `TASK_CREATED` | Opus waits for a person (no task type accepted since spec 09: every human step is an off-platform task) | Store `opusTaskId` and `taskType`; set status; item appears in that person's pending list |
 | `RFQ_SENT` | RFQ emails sent | Status `WAITING_FOR_QUOTES` (already set on the call D callback since spec 05); activity |
 | `QUOTE_RECEIVED` | A vendor reply is read from the mailbox | Update RFQ tracker |
 | `REMINDER_SENT` | Scheduler sends a reminder | Update RFQ tracker; activity |
@@ -826,7 +833,7 @@ the PO, Opus calls `POST /api/opus/tasks?taskType=PO_FIRST_REVIEW` with it
 | `VENDOR_CHOICE` | `SCORES_READY` (not accepted since spec 06: it arrives as the `SCORES_READY` off-platform task) |
 | `PO_FIRST_REVIEW` | `PO_FIRST_REVIEW` (not accepted since spec 07: it arrives as the `PO_FIRST_REVIEW` off-platform task) |
 | `PO_HOD_REVISION` | `PO_WITH_HOD` (not accepted since spec 08: it arrives as the `PO_WITH_HOD` off-platform task) |
-| `PO_SECOND_REVIEW` | `PO_SECOND_REVIEW` |
+| `PO_SECOND_REVIEW` | `PO_SECOND_REVIEW` (not accepted since spec 09: it arrives as the `PO_SECOND_REVIEW` off-platform task) |
 
 **AI_REVIEW_COMPLETED**
 

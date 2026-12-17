@@ -87,6 +87,11 @@ export async function handleOpusEvent(e: OpusEvent): Promise<EventResult> {
     throw new EventError("The PO revision is an off-platform task: send it to POST /api/opus/tasks?taskType=PO_WITH_HOD", 409);
   }
 
+  // Spec 09: the PO second review is an off-platform task too. No task type is accepted as TASK_CREATED any more.
+  if (e.eventType === "TASK_CREATED" && str(e, "taskType") === "PO_SECOND_REVIEW") {
+    throw new EventError("The PO second review is an off-platform task: send it to POST /api/opus/tasks?taskType=PO_SECOND_REVIEW", 409);
+  }
+
   const first = await markEventProcessed(String(e.eventId));
   if (!first) return { eventId: e.eventId, eventType: e.eventType, duplicate: true, requestId: sr.requestId, status: sr.status };
 

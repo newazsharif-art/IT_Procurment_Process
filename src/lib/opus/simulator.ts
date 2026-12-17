@@ -14,18 +14,11 @@ import type { CallId } from "./client";
 
 let counter = 0;
 const evtId = () => `sim-${Date.now().toString(36)}-${(++counter).toString(36)}`;
-const taskId = () => `task-sim-${Math.random().toString(16).slice(2, 6)}`;
 
 type Flat = Record<string, string | number | boolean>;
 
 function ev(sr: ServiceRequest, eventType: string, fields: Flat = {}): OpusEvent {
   return { eventId: evtId(), eventType, requestId: sr.requestId, occurredAt: nowIso(), ...fields } as OpusEvent;
-}
-
-const ITP = { name: "Priya Nair", email: "priya.nair@company.example" };
-
-function taskEvent(sr: ServiceRequest, taskType: string, assigneeName: string, assigneeEmail: string, revisionRound = sr.revisionRound) {
-  return ev(sr, "TASK_CREATED", { opusTaskId: taskId(), taskType, assigneeName, assigneeEmail, revisionRound });
 }
 
 const RECENT_AVERAGE: Record<string, number> = { "Wireless headset": 240, "27-inch monitor": 860, "Webcam (1080p)": 210 };
@@ -154,8 +147,9 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
     case "G":
       if (payload.decision === "APPROVE") return [ev(sr, "CASE_ENDED", { outcome: "COMPLETED", reason: "PO approved in first review" })];
       return [];
-    // H: simulated after the PO revision callback (simulateAfterPoRevision, spec 08).
-    case "H": return [taskEvent(sr, "PO_SECOND_REVIEW", ITP.name, ITP.email)];
+    // H: the PO revision is answered with the PO_SECOND_REVIEW dispatch (tasks.ts, spec 09), not events.
+    case "H": return [];
+    // I: simulated after the PO second-review callback (simulateAfterPoSecondReview, spec 09).
     case "I":
       if (payload.decision === "APPROVE") return [ev(sr, "CASE_ENDED", { outcome: "COMPLETED", reason: "PO approved in second review" })];
       return [ev(sr, "CASE_ENDED", { outcome: "CANCELLED", reason: "PO cancelled in second review" })];
