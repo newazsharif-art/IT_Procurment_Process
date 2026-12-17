@@ -144,7 +144,7 @@ export interface SeedBundle {
   options: QuoteOption[];
   choices: VendorChoice[];
   pos: PurchaseOrder[];
-  /** Open off-platform tasks (specs 02 to 05), with simulated sim:// callbacks */
+  /** Open off-platform tasks (specs 02 to 06), with simulated sim:// callbacks */
   opusTasks: OpusTask[];
   seq: { sr: number; po: number; rfq: number };
 }
@@ -154,9 +154,19 @@ export interface SeedBundle {
  * WITH_HOD round 1; requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON;
  * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON;
  * vendor selection (spec 05) for SELECT_VENDORS, whose input is the approving round's Response JSON
- * with the Email RFQ Generator's emailDraft and category.
+ * with the Email RFQ Generator's emailDraft and category; vendor choice (spec 06) for SCORES_READY,
+ * whose input is the scored options of the SR's RFQ.
  */
-function seedTask(s: ServiceRequest): OpusTask {
+function seedTask(s: ServiceRequest, rfqs: Rfq[], options: QuoteOption[]): OpusTask {
+  if (s.status === "SCORES_READY") {
+    const rfq = rfqs.find((r) => r.requestId === s.requestId)!;
+    const input = { requestId: s.requestId, rfqId: rfq.rfqId, scoredAt: rfq.scoredAt, options: options.filter((o) => o.rfqId === rfq.rfqId) };
+    return {
+      requestId: s.requestId, executionId: s.openTaskId, taskType: "VENDOR_CHOICE", revisionRound: s.revisionRound,
+      callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
+      srInput: JSON.stringify(input), receivedAt: s.taskCreatedAt,
+    };
+  }
   if (s.status === "SELECT_VENDORS") {
     const srJson = { ...approvedSrJson(s), emailDraft: rfqEmailHtml(s), category: hw(s.hardwareType).category };
     return {
@@ -275,8 +285,8 @@ export function buildSeed(): SeedBundle {
     const o = scored(s, rfqId, raw, closed);
     act(id, closed, "AI agent", "AI_AGENT", `Quotations scored · ${o.length} options`);
     const pick = cheapest(o);
-    choices.push({ requestId: id, optionId: pick.optionId, reason: "Best price", reasonOther: "", chosenBy: "Priya Nair", chosenAt: t(chosen) });
-    act(id, chosen, "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, "Reason: Best price");
+    choices.push({ requestId: id, optionId: pick.optionId, chosenBy: "Priya Nair", chosenAt: t(chosen) });
+    act(id, chosen, "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, pick.optionLabel || pick.model);
     const po = draftPo(poId, s, pick, vendor(pick.vendorId), hw(type), COMPANIES[0], t(drafted));
     act(id, drafted, "AI agent", "AI_AGENT", `PO drafted · ${poId}`);
     po.status = "APPROVED";
@@ -339,8 +349,8 @@ export function buildSeed(): SeedBundle {
     const o = scored(s, rfqId, raw, "2026-12-04 15:25");
     act(s.requestId, "2026-12-04 15:25", "AI agent", "AI_AGENT", `Quotations scored · ${o.length} options`);
     const pick = o.find((x) => x.vendorId === "V-100478") ?? cheapest(o);
-    choices.push({ requestId: s.requestId, optionId: pick.optionId, reason: "Other", reasonOther: "Same model as the team's existing screens", chosenBy: "Priya Nair", chosenAt: t("2026-12-11 11:00") });
-    act(s.requestId, "2026-12-11 11:00", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, "Reason: Same model as the team's existing screens");
+    choices.push({ requestId: s.requestId, optionId: pick.optionId, chosenBy: "Priya Nair", chosenAt: t("2026-12-11 11:00") });
+    act(s.requestId, "2026-12-11 11:00", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, pick.optionLabel || pick.model);
     const po = draftPo("PO-DEMO-0039", { ...s, neededBy: "2026-12-24" }, pick, vendor(pick.vendorId), hw(s.hardwareType), COMPANIES[0], t("2026-12-11 11:04"));
     act(s.requestId, "2026-12-11 11:04", "AI agent", "AI_AGENT", "PO drafted · PO-DEMO-0039");
     Object.assign(po, {
@@ -378,8 +388,8 @@ export function buildSeed(): SeedBundle {
     const o = scored(s, rfqId, raw, "2026-12-07 12:45");
     act(s.requestId, "2026-12-07 12:45", "AI agent", "AI_AGENT", `Quotations scored · ${o.length} options`);
     const pick = o.find((x) => x.vendorId === "V-100311") ?? cheapest(o);
-    choices.push({ requestId: s.requestId, optionId: pick.optionId, reason: "Preferred brand", reasonOther: "", chosenBy: "Priya Nair", chosenAt: t("2026-12-14 15:00") });
-    act(s.requestId, "2026-12-14 15:00", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, "Reason: Preferred brand");
+    choices.push({ requestId: s.requestId, optionId: pick.optionId, chosenBy: "Priya Nair", chosenAt: t("2026-12-14 15:00") });
+    act(s.requestId, "2026-12-14 15:00", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, pick.optionLabel || pick.model);
     const po = draftPo("PO-DEMO-0041", s, pick, vendor(pick.vendorId), hw(s.hardwareType), COMPANIES[0], t("2026-12-14 15:04"));
     act(s.requestId, "2026-12-14 15:04", "AI agent", "AI_AGENT", "PO drafted · PO-DEMO-0041");
     Object.assign(po, {
@@ -454,8 +464,8 @@ export function buildSeed(): SeedBundle {
     const o = scored(s, rfqId, raw, "2026-12-11 17:05");
     act(s.requestId, "2026-12-11 17:05", "AI agent", "AI_AGENT", `Quotations scored · ${o.length} options`);
     const pick = o.find((x) => x.vendorId === "V-100478") ?? cheapest(o);
-    choices.push({ requestId: s.requestId, optionId: pick.optionId, reason: "Fastest delivery", reasonOther: "", chosenBy: "Priya Nair", chosenAt: t("2026-12-15 08:30") });
-    act(s.requestId, "2026-12-15 08:30", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, "Reason: Fastest delivery");
+    choices.push({ requestId: s.requestId, optionId: pick.optionId, chosenBy: "Priya Nair", chosenAt: t("2026-12-15 08:30") });
+    act(s.requestId, "2026-12-15 08:30", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, pick.optionLabel || pick.model);
     const po = draftPo("PO-DEMO-0040", s, pick, vendor(pick.vendorId), hw(s.hardwareType), COMPANIES[0], t("2026-12-15 08:34"));
     po.status = "FIRST_REVIEW";
     pos.push(po);
@@ -502,8 +512,8 @@ export function buildSeed(): SeedBundle {
     const o = scored(s, rfqId, raw, "2026-12-11 16:15");
     act(s.requestId, "2026-12-11 16:15", "AI agent", "AI_AGENT", `Quotations scored · ${o.length} options`);
     const pick = cheapest(o);
-    choices.push({ requestId: s.requestId, optionId: pick.optionId, reason: "Best price", reasonOther: "", chosenBy: "Priya Nair", chosenAt: t("2026-12-15 10:20") });
-    act(s.requestId, "2026-12-15 10:20", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, "Reason: Best price");
+    choices.push({ requestId: s.requestId, optionId: pick.optionId, chosenBy: "Priya Nair", chosenAt: t("2026-12-15 10:20") });
+    act(s.requestId, "2026-12-15 10:20", "Priya Nair", "PERSON", `Vendor chosen · ${pick.vendorName}`, pick.optionLabel || pick.model);
   }
 
   /* ---------------- SR-1044 · with HOD, round 1, AI no issues ---------------- */
@@ -632,7 +642,7 @@ export function buildSeed(): SeedBundle {
     act(s.requestId, "2026-12-16 10:15", "Daniel Lim", "PERSON", "Approved by Daniel Lim", "");
   }
 
-  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS").map(seedTask);
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS" || s.status === "SCORES_READY").map((s) => seedTask(s, rfqs, options));
   return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1051, po: 41, rfq: 0 } };
 }
 

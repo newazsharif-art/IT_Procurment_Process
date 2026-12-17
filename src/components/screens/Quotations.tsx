@@ -3,13 +3,13 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   Alert, Box, Button, Chip, CircularProgress, LinearProgress, Radio, Stack, Table, TableBody, TableCell, TableContainer, TableHead,
-  TableRow, TableSortLabel, TextField, Typography, useTheme,
+  TableRow, TableSortLabel, Typography, useTheme,
 } from "@mui/material";
 import Icon from "../Icon";
 import { InfoNote, LinkButton, PageHeader, SectionCard, SimulationBar, ToneChip, postJson } from "../ui";
 import StatusChip from "../StatusChip";
 import type { QuoteOption, Rfq, ServiceRequest, VendorChoice } from "@/lib/types";
-import { CHOICE_REASONS, SCORING_WEIGHTS } from "@/lib/rules";
+import { SCORING_WEIGHTS } from "@/lib/rules";
 import { fmtDate, fmtDateTime, money, moneyPo } from "@/lib/format";
 
 type Col = "vendorName" | "optionLabel" | "unitPrice" | "vsPlaceholderPercent" | "leadTimeDays" | "warrantyYears" | "validUntil" | "stock" | "score";
@@ -25,16 +25,15 @@ const COLS: { key: Col; label: string; align?: "right" }[] = [
   { key: "score", label: "Score", align: "right" },
 ];
 
-export default function Quotations({ sr, rfq, options, choice, poId, simulated }: { sr: ServiceRequest; rfq: Rfq; options: QuoteOption[]; choice: VendorChoice | null; poId: string | null; simulated: boolean }) {
+/** `taskOpen`: Opus's vendor-choice task is open; confirming completes it (spec 06). */
+export default function Quotations({ sr, rfq, options, choice, poId, taskOpen, simulated }: { sr: ServiceRequest; rfq: Rfq; options: QuoteOption[]; choice: VendorChoice | null; poId: string | null; taskOpen: boolean; simulated: boolean }) {
   const router = useRouter();
   const t = useTheme().palette.m3;
-  const canChoose = sr.status === "SCORES_READY";
+  const canChoose = sr.status === "SCORES_READY" && taskOpen;
   // Default sort is by vendor name, not by score, so the screen doesn't steer the choice.
   const [sort, setSort] = useState<{ key: Col; dir: "asc" | "desc" }>({ key: "vendorName", dir: "asc" });
   const [picked, setPicked] = useState<string | null>(choice?.optionId ?? null);
   const [focus, setFocus] = useState<string | null>(choice?.optionId ?? options[0]?.optionId ?? null);
-  const [reason, setReason] = useState<string | null>(null);
-  const [other, setOther] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -55,10 +54,8 @@ export default function Quotations({ sr, rfq, options, choice, poId, simulated }
 
   async function confirm() {
     if (!picked) { setErr("Pick one quoted option"); return; }
-    if (!reason) { setErr("A reason is required"); return; }
-    if (reason === "Other" && !other.trim()) { setErr("Describe the reason"); return; }
     setBusy(true); setErr(null);
-    const { ok, data } = await postJson(`/api/requests/${sr.requestId}/choice`, { optionId: picked, reason, reasonOther: other });
+    const { ok, data } = await postJson(`/api/requests/${sr.requestId}/choice`, { optionId: picked });
     setBusy(false);
     if (!ok) { setErr(data.error ?? "Something went wrong"); return; }
     router.refresh();
@@ -73,6 +70,7 @@ export default function Quotations({ sr, rfq, options, choice, poId, simulated }
         subtitle={`Placeholder ${money(sr.placeholderUnitPrice)} each · needed by ${fmtDate(sr.neededBy)} · ${vendorsReplied} vendor${vendorsReplied === 1 ? "" : "s"} replied · ${options.length} option${options.length === 1 ? "" : "s"}${rfq.scoredAt ? ` · scored ${fmtDateTime(rfq.scoredAt)}` : ""}`}
         actions={poId ? <LinkButton href={`/itp/po/${poId}`} icon="receipt_long">Open PO</LinkButton> : undefined}
       />
+      {sr.status === "SCORES_READY" && !taskOpen && <Box sx={{ mb: 2 }}><InfoNote>Opus hasn't opened the vendor choice yet. Refresh in a moment.</InfoNote></Box>}
       {simulated && sr.status === "PO_DRAFTING" && (
         <SimulationBar srId={sr.requestId} actions={[{ action: "advance", label: "Run AI PO drafting", icon: "auto_awesome" }]} />
       )}
@@ -160,7 +158,7 @@ export default function Quotations({ sr, rfq, options, choice, poId, simulated }
             <Stack gap={1}>
               <Typography variant="body1" sx={{ fontWeight: 500 }}>{pickedOpt.vendorName} · {pickedOpt.optionLabel || pickedOpt.model}</Typography>
               <Typography variant="body2">{sr.quantity} × {moneyPo(pickedOpt.unitPrice)} = {moneyPo(sr.quantity * pickedOpt.unitPrice)}</Typography>
-              <Typography variant="body2" color="text.secondary">Reason: {choice.reason === "Other" ? choice.reasonOther : choice.reason} · chosen by {choice.chosenBy}, {fmtDateTime(choice.chosenAt)}</Typography>
+              <Typography variant="body2" color="text.secondary">Chosen by {choice.chosenBy}, {fmtDateTime(choice.chosenAt)}</Typography>
             </Stack>
           ) : !canChoose ? (
             <Typography variant="body2" color="text.secondary">Not waiting for a vendor choice.</Typography>
@@ -172,17 +170,6 @@ export default function Quotations({ sr, rfq, options, choice, poId, simulated }
                   <Typography variant="body2">{sr.quantity} × {moneyPo(pickedOpt.unitPrice)} = <strong>{moneyPo(sr.quantity * pickedOpt.unitPrice)}</strong> (excl. SST)</Typography>
                 </Box>
               ) : <Typography variant="body2" color="text.secondary">Pick an option in the table.</Typography>}
-              <Box role="radiogroup" aria-label="Reason for your choice (required)">
-                <Typography variant="caption" color="text.secondary">Reason (required)</Typography>
-                <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 0.5 }}>
-                  {CHOICE_REASONS.map((r) => (
-                    <Chip key={r} label={r} role="radio" aria-checked={reason === r} clickable onClick={() => setReason(r)}
-                      color={reason === r ? "primary" : "default"} variant={reason === r ? "filled" : "outlined"}
-                      icon={reason === r ? <Icon name="check" size={16} /> : undefined} />
-                  ))}
-                </Stack>
-              </Box>
-              {reason === "Other" && <TextField label="Describe the reason" required value={other} onChange={(e) => setOther(e.target.value)} />}
               {err && <Alert severity="error">{err}</Alert>}
               <InfoNote icon="auto_awesome" tone="tertiary">The AI agent drafts the PO next.</InfoNote>
               <Button variant="contained" onClick={confirm} disabled={busy || !picked} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Icon name="check" size={18} />}>

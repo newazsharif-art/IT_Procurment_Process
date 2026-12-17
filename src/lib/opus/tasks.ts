@@ -5,14 +5,16 @@ import "server-only";
  * - completeHodReview / completeRequesterRevisionR1: portal → Opus, the task's callback with its
  *   "Response JSON" output.
  * Specs: 02-spec-approveServiceRequestR1 (WITH_HOD_R1), 03-spec-reviseServiceRequestR1 (RETURNED_R1),
- * 04-spec-approveServiceRequestR2 (WITH_HOD_R2), 05-spec-selectVendorsForRfq (SELECT_VENDORS).
+ * 04-spec-approveServiceRequestR2 (WITH_HOD_R2), 05-spec-selectVendorsForRfq (SELECT_VENDORS),
+ * 06-spec-selectVendorForPurchaseOrder (SCORES_READY).
  * Off-platform task docs: https://developer.opus.com/tasks/off-platform-task
  */
-import type { Activity, AiDecision, OpusTask, ServiceRequest, TaskType } from "../types";
-import { getHardware, getOpusTask, getSR, opusTaskOps, writeSR } from "../repo";
+import type { Activity, AiDecision, OpusTask, QuoteOption, ServiceRequest, TaskType } from "../types";
+import { getHardware, getOpusTask, getRfqBundle, getSR, opusTaskOps, rfqOps, writeSR } from "../repo";
+import type { WriteOp } from "../store/kv";
 import { completeOffPlatformTask, opusHost, opusMode } from "./client";
 import { EventError, handleOpusEvent } from "./events";
-import { simulateCall, simulatedAiResult } from "./simulator";
+import { simulateCall, simulatedAiResult, simulatedScoredOptions } from "./simulator";
 import { approvedSrJson, srCaseFields } from "./fields";
 import { nowIso } from "../format";
 import { rfqEmailHtml } from "../html";
@@ -21,7 +23,7 @@ import { rfqEmailHtml } from "../html";
  * Which off-platform task a dispatch is for: the taskType query parameter of the webhook URL
  * (POST /api/opus/tasks?taskType=WITH_HOD_R1). Opus does not say it in the body.
  */
-export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS"] as const;
+export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS", "SCORES_READY"] as const;
 export type DispatchTaskType = (typeof DISPATCH_TASK_TYPES)[number];
 
 /**
@@ -51,11 +53,17 @@ export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; ca
     node: "Select Vendors For RFQ", srInput: "workflow_input_701sr6g1c",
     caseInput: "workflow_input_hlzx9efo2", output: "workflow_output_4yrcn1ys3", taskType: "VENDOR_SELECTION", revisionRound: -1,
   },
+  // spec 06: "Select Vendor for Purchase Order", after the AI agent scores the quotations
+  SCORES_READY: {
+    node: "Select Vendor for Purchase Order", srInput: "workflow_input_dt0nprme7",
+    caseInput: "workflow_input_8k70zq1v0", output: "workflow_output_knuuy8ufm", taskType: "VENDOR_CHOICE", revisionRound: -1,
+  },
 };
 
 /** The task config for a stored task, from its task type and round. */
 const taskConfigFor = (t: OpusTask) =>
   t.taskType === "VENDOR_SELECTION" ? TASKS.SELECT_VENDORS
+    : t.taskType === "VENDOR_CHOICE" ? TASKS.SCORES_READY
     : t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
 
 /** Whether the stored task is the HOD review for the SR's current round (spec 02 5.1, spec 04 5.1). */
@@ -64,6 +72,9 @@ export const isHodTaskFor = (t: OpusTask | null, sr: ServiceRequest) =>
 
 /** Whether the stored task is the vendor-selection task (spec 05 5.1). */
 export const isVendorTask = (t: OpusTask | null) => !!t && t.taskType === "VENDOR_SELECTION";
+
+/** Whether the stored task is the vendor-choice task (spec 06 5.1). */
+export const isChoiceTask = (t: OpusTask | null) => !!t && t.taskType === "VENDOR_CHOICE";
 
 /** The RFQ email Opus drafted (emailDraft in the task's input), "" if none. Server-side only. */
 export function opusEmailDraft(t: OpusTask): string {
@@ -180,7 +191,37 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
 
   let next: ServiceRequest;
   let acts: Activity[];
-  if (taskType === "WITH_HOD_R1") {
+  const extra: WriteOp[] = [];
+  if (taskType === "SCORES_READY") {
+    // SCORES_READY (spec 06): the AI agent scored the quotations; IT Procurement chooses the option.
+    if (sr.status !== "SCORING" && sr.status !== "WAITING_FOR_QUOTES") {
+      throw new EventError(`${requestId} is not waiting for quotation scores`, 409);
+    }
+    const b = await getRfqBundle(requestId);
+    const rfqId = String(d.sr.rfqId ?? "").trim();
+    if (!b || rfqId !== b.rfq.rfqId) throw new EventError(`${rfqId || "The RFQ"} is not the open RFQ for ${requestId}`, 409);
+    const options = readScoredOptions(d.sr.options, rfqId, new Set(b.vendors.map((v) => v.vendorId)));
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    const scoredAt = isNaN(Date.parse(String(d.sr.scoredAt ?? ""))) ? at : String(d.sr.scoredAt);
+    const rfq = { ...b.rfq, scoredAt };
+    acts = [];
+    if (!rfq.closedAt) {
+      // Opus closed the RFQ itself (deadline or all replied) and sent no RFQ_CLOSED event.
+      const received = b.vendors.filter((v) => v.status === "RECEIVED").length;
+      const all = received === b.vendors.length;
+      Object.assign(rfq, { closedAt: at, closeReason: all ? "ALL_REPLIED" : "DEADLINE" });
+      acts.push({
+        requestId, at, actorName: "Opus", actorType: "OPUS", action: `RFQ closed · ${all ? "all vendors replied" : "quote deadline passed"}`,
+        comment: `${received} of ${b.vendors.length} vendors replied`,
+      });
+    }
+    extra.push({ op: "del", key: `rfq:${rfqId}:options` }, ...options.map(rfqOps.option), ...rfqOps.rfq(rfq));
+    next = { ...sr, status: "SCORES_READY", openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts.push(
+      { requestId, at, actorName: "AI agent", actorType: "AI_AGENT", action: `Quotations scored · ${options.length} option${options.length === 1 ? "" : "s"}`, comment: "", internal: true },
+      { requestId, at, actorName: "Opus", actorType: "OPUS", action: "Sent to IT Procurement to choose the vendor", comment: "" },
+    );
+  } else if (taskType === "WITH_HOD_R1") {
     if (sr.status !== "AI_REVIEW" || sr.revisionRound !== 0 || round !== 0) {
       throw new EventError(`${requestId} is not waiting for HOD approval round 1`, 409);
     }
@@ -239,8 +280,43 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
     next = { ...sr, openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
     acts = [{ requestId, at, actorName: "Opus", actorType: "OPUS", action: `Sent back to ${sr.requesterName} to revise`, comment: "Round 2 of 2 is the last round" }];
   }
-  await writeSR(next, acts, [opusTaskOps.set(task)]);
+  await writeSR(next, acts, [...extra, opusTaskOps.set(task)]);
   return { ok: true, requestId, status: next.status, duplicate: false };
+}
+
+const numOf = (v: unknown) => Number(v ?? 0) || 0;
+
+/** flags: a comma-separated string; an array of strings or of { label } objects is joined (spec 06 3.3). */
+function flagsOf(v: unknown): string {
+  if (Array.isArray(v)) {
+    return v.map((f) => (isObj(f) ? str(f.label) || str(f.code) : String(f ?? ""))).map((x) => x.trim()).filter(Boolean).join(", ");
+  }
+  return typeof v === "string" ? v.trim() : "";
+}
+
+/** The scored options of a SCORES_READY dispatch, checked and mapped to QuoteOption (spec 06 3.3, 3.4). */
+function readScoredOptions(v: unknown, rfqId: string, rfqVendors: Set<string>): QuoteOption[] {
+  if (!Array.isArray(v) || v.length === 0) throw new EventError("No scored options", 422);
+  const seen = new Set<string>();
+  return v.map((raw, i) => {
+    const o = isObj(raw) ? raw : {};
+    const optionId = String(o.optionId ?? "").trim();
+    if (!optionId || seen.has(optionId)) throw new EventError("Every option needs a unique optionId", 422);
+    seen.add(optionId);
+    const optRfq = String(o.rfqId ?? "").trim();
+    if (optRfq && optRfq !== rfqId) throw new EventError(`Option ${optionId} is for another RFQ`, 422);
+    const vendorId = String(o.vendorId ?? "").trim();
+    if (!rfqVendors.has(vendorId)) throw new EventError(`Option ${optionId}: vendor ${vendorId || "(none)"} was not sent this RFQ`, 422);
+    return {
+      optionId, rfqId, vendorId, vendorName: str(o.vendorName), optionNumber: numOf(o.optionNumber) || i + 1,
+      optionLabel: str(o.optionLabel), model: str(o.model), specification: str(o.specification), unitPrice: numOf(o.unitPrice),
+      currency: str(o.currency) || "MYR", vsPlaceholderPercent: numOf(o.vsPlaceholderPercent), leadTimeDays: numOf(o.leadTimeDays),
+      warrantyYears: numOf(o.warrantyYears), validUntil: str(o.validUntil), stock: numOf(o.stock), quotationRef: str(o.quotationRef),
+      attachmentName: str(o.attachmentName), score: numOf(o.score), scorePrice: numOf(o.scorePrice), scoreLeadTime: numOf(o.scoreLeadTime),
+      scoreSpecFit: numOf(o.scoreSpecFit), scoreWarranty: numOf(o.scoreWarranty), scoreVendorPriority: numOf(o.scoreVendorPriority),
+      scoreTerms: numOf(o.scoreTerms), flags: flagsOf(o.flags),
+    };
+  });
 }
 
 /**
@@ -283,6 +359,29 @@ export async function completeVendorSelection(task: OpusTask, vendors: SelectedV
   const response = JSON.stringify(out);
   await completeOffPlatformTask(
     "D", "Complete task VENDOR_SELECTION",
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+/**
+ * Completes the vendor-choice task: Response JSON = the input JSON exactly as Opus sent it, with
+ * options removed and selectedOption appended: the chosen option exactly as received (spec 06, 6).
+ * Not flat: selectedOption is an object inside the json_string. Throws OpusCallbackError if Opus does
+ * not accept it.
+ */
+export async function completeVendorChoice(task: OpusTask, optionId: string): Promise<string> {
+  const out: Record<string, unknown> = { ...(parseJsonValue(task.srInput)?.obj ?? {}) };
+  const options = Array.isArray(out.options) ? out.options : [];
+  const selected = options.find((o) => isObj(o) && String(o.optionId ?? "").trim() === optionId);
+  if (!selected) throw new Error(`Option ${optionId} is not in the vendor-choice task's input`);
+  delete out.options;
+  delete out.selectedOption;
+  out.selectedOption = selected;
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "F", "Complete task VENDOR_CHOICE",
     { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
     { [taskConfigFor(task).output]: response },
   );
@@ -365,6 +464,28 @@ export async function simulateVendorTaskDispatch(requestId: string, hodResponse 
 export async function simulateAfterVendorSelection(payload: Record<string, string | number>) {
   if (opusMode() === "live") return;
   const events = await simulateCall("D", payload);
+  for (const e of events) await handleOpusEvent(e);
+}
+
+/**
+ * Simulated mode only: "Assess Vendor Quotations" scores the replies and Opus dispatches the
+ * vendor-choice task (spec 06). Runs once the RFQ is closed (SR in SCORING).
+ */
+export async function simulateScoringTaskDispatch(requestId: string): Promise<string[]> {
+  if (opusMode() === "live") return [];
+  const sr = await getSR(requestId);
+  if (!sr || sr.status !== "SCORING" || (await getOpusTask(requestId))) return [];
+  const scored = await simulatedScoredOptions(sr);
+  if (!scored || scored.options.length === 0) return [];
+  const json = JSON.stringify({ requestId, rfqId: scored.rfqId, scoredAt: nowIso(), options: scored.options });
+  await handleTaskDispatch("SCORES_READY", simDispatch("SCORES_READY", requestId, json, sr.opusCaseId));
+  return ["VENDOR_CHOICE task dispatched"];
+}
+
+/** Simulated mode only: after the vendor-choice callback, Opus drafts the PO (PO_DRAFTED, PO_FIRST_REVIEW). */
+export async function simulateAfterVendorChoice(requestId: string) {
+  if (opusMode() === "live") return;
+  const events = await simulateCall("F", { requestId });
   for (const e of events) await handleOpusEvent(e);
 }
 

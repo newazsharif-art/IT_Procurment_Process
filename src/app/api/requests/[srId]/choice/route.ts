@@ -7,7 +7,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ srId: s
   if (!u) return unauthorized();
   const { srId } = await params;
   return handle(async () => {
-    const b = await readJson<{ optionId: string; reason: string; reasonOther?: string }>(req);
-    return confirmVendor(u, srId, b.optionId, b.reason, b.reasonOther ?? "");
+    const b = await readJson<{ optionId: string }>(req);
+    return confirmVendor(u, srId, String(b.optionId ?? ""));
   });
 }

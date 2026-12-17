@@ -1,0 +1,32 @@
+{
+  "requestId": "SR-1051",
+  "rfqId": "RFQ-1051-1",
+  "scoredAt": "2026-12-18T10:00:00+08:00",
+  "selectedOption": {
+    "optionId": "OPT-1051-1",
+    "rfqId": "RFQ-1051-1",
+    "vendorId": "V-100234",
+    "vendorName": "Northwind Tech Supplies",
+    "optionNumber": 1,
+    "optionLabel": "Option A",
+    "model": "Dell P2722H",
+    "specification": "27-inch IPS, 2560 × 1440, USB-C 65 W, height-adjustable stand",
+    "unitPrice": 860,
+    "currency": "MYR",
+    "vsPlaceholderPercent": -4,
+    "leadTimeDays": 5,
+    "warrantyYears": 3,
+    "validUntil": "2027-01-15",
+    "stock": 20,
+    "quotationRef": "NTS-Q-2026-1051",
+    "attachmentName": "NTS-Q-2026-1051.pdf",
+    "score": 95,
+    "scorePrice": 98,
+    "scoreLeadTime": 90,
+    "scoreSpecFit": 85,
+    "scoreWarranty": 100,
+    "scoreVendorPriority": 100,
+    "scoreTerms": 100,
+    "flags": ""
+  }
+}

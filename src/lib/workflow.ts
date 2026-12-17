@@ -11,11 +11,12 @@ import {
 } from "./repo";
 import { callOpus, executeCase, initiateCase, OpusCallbackError, OpusCaseError } from "./opus/client";
 import {
-  completeHodReview, completeRequesterRevisionR1, completeVendorSelection, isHodTaskFor, isVendorTask, opusEmailDraft,
-  simulateAfterHodReview, simulateAfterRequesterRevisionR1, simulateAfterVendorSelection, simulateHodTaskDispatch,
+  completeHodReview, completeRequesterRevisionR1, completeVendorChoice, completeVendorSelection, isChoiceTask, isHodTaskFor,
+  isVendorTask, opusEmailDraft, simulateAfterHodReview, simulateAfterRequesterRevisionR1, simulateAfterVendorChoice,
+  simulateAfterVendorSelection, simulateHodTaskDispatch, simulateScoringTaskDispatch,
 } from "./opus/tasks";
 import { srCaseFields } from "./opus/fields";
-import { accountAssignmentFor, CHOICE_REASONS, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
+import { accountAssignmentFor, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
 import { rfqVendorFrom } from "./opus/generators";
 import { storePoPdf } from "./pdf/store";
@@ -217,7 +218,7 @@ export async function hodDecision(user: DemoUser, srId: string, decision: "APPRO
 }
 
 /** Maps a failed off-platform task callback to the API error the screen shows (spec 02 5.3, spec 03 5.3). */
-function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection"): unknown {
+function callbackApiError(e: unknown, srId: string, what: "decision" | "revision" | "vendor selection" | "vendor choice"): unknown {
   if (!(e instanceof OpusCallbackError)) return e;
   console.error(`Opus task callback for ${srId} failed: ${e.message}`);
   if (e.kind === "gone") return new ApiError(409, `Opus is no longer waiting for this ${what}. Refresh the page.`);
@@ -377,34 +378,40 @@ export async function closeRfq(user: DemoUser, srId: string) {
   await writeSR({ ...sr, status: "SCORING", updatedAt: now }, [act(sr, user.name, `RFQ closed by ${user.name}`, "Scoring started", now)],
     rfqOps.rfq({ ...b.rfq, closedAt: now, closeReason: "MANUAL" }));
   await callOpus("E", { action: "CLOSE_RFQ", requestId: srId, rfqId: b.rfq.rfqId, closedBy: user.name, closedAt: now });
-  return { requestId: srId, status: "SCORING" };
+  // Simulated mode: the AI agent scores the quotes and Opus dispatches the vendor-choice task (spec 06).
+  await simulateScoringTaskDispatch(srId);
+  return { requestId: srId, status: (await getSR(srId))?.status ?? "SCORING" };
 }
 
 /* ------------------------------------------------------------------ */
 /* P4 · Confirm vendor (call F)                                        */
 /* ------------------------------------------------------------------ */
 
-export async function confirmVendor(user: DemoUser, srId: string, optionId: string, reason: string, reasonOther: string) {
+/**
+ * P4 · Confirm vendor. The vendor choice is an Opus off-platform task (spec 06): complete it through
+ * its callback with the chosen option, and only then record the choice. No reason is asked.
+ */
+export async function confirmVendor(user: DemoUser, srId: string, optionId: string) {
   const sr = await getSR(srId);
   if (!sr) throw new ApiError(404, "Request not found");
   if (sr.status !== "SCORES_READY") throw new ApiError(409, `${srId} is not waiting for a vendor choice`);
+  const task = await getOpusTask(srId);
+  if (!isChoiceTask(task)) throw new ApiError(409, `${srId} is not waiting for a vendor choice`);
   const b = await getRfqBundle(srId);
   const opt = b?.options.find((o) => o.optionId === optionId);
   if (!opt) throw new ApiError(422, "Choose one quoted option", { optionId: "Pick an option" });
-  if (!(CHOICE_REASONS as readonly string[]).includes(reason)) throw new ApiError(422, "A reason is required", { reason: "Choose a reason" });
-  reasonOther = (reasonOther ?? "").trim();
-  if (reason === "Other" && !reasonOther) throw new ApiError(422, "Describe the reason", { reasonOther: "Describe the reason" });
+  // Complete the Opus task first: nothing changes unless Opus accepts the choice.
+  try {
+    await completeVendorChoice(task!, optionId);
+  } catch (e) {
+    throw callbackApiError(e, srId, "vendor choice");
+  }
   const now = nowIso();
-  const reasonText = reason === "Other" ? reasonOther : reason;
   await writeSR({ ...sr, status: "PO_DRAFTING", openTaskId: "", openTaskType: "", updatedAt: now },
-    [act(sr, user.name, `Vendor chosen · ${opt.vendorName}`, `Reason: ${reasonText}`, now)],
-    [choiceOp({ requestId: srId, optionId, reason, reasonOther: reason === "Other" ? reasonOther : "", chosenBy: user.name, chosenAt: now })]);
-  await callOpus("F", {
-    opusTaskId: sr.openTaskId, taskType: "VENDOR_CHOICE", requestId: srId, optionId, vendorId: opt.vendorId,
-    vendorName: opt.vendorName, model: opt.model, unitPrice: opt.unitPrice, quantity: sr.quantity,
-    total: Math.round(opt.unitPrice * sr.quantity * 100) / 100, choiceReason: reason,
-    choiceReasonOther: reason === "Other" ? reasonOther : "", chosenBy: user.name, chosenAt: now,
-  });
+    [act(sr, user.name, `Vendor chosen · ${opt.vendorName}`, opt.optionLabel || opt.model, now)],
+    [choiceOp({ requestId: srId, optionId, chosenBy: user.name, chosenAt: now }), opusTaskOps.del(srId)]);
+  // Simulated mode: the AI agent drafts the PO.
+  await simulateAfterVendorChoice(srId);
   return { requestId: srId, status: "PO_DRAFTING" };
 }
 

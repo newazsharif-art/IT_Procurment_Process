@@ -4,7 +4,7 @@ import "server-only";
  * Builds the flat-JSON events that the real Opus workflows would send back after each
  * portal call, so they can be fed through the same handler as POST /api/opus/events.
  */
-import type { OpusEvent, ServiceRequest } from "../types";
+import type { OpusEvent, QuoteOption, ServiceRequest } from "../types";
 import {
   getChoice, getCompanies, getHardware, getPeople, getRfqBundle, getSR, getVendorPriority, getVendors, nextSeq,
 } from "../repo";
@@ -71,41 +71,31 @@ async function vendorReplyEvent(sr: ServiceRequest): Promise<{ event: OpusEvent 
 }
 
 /**
- * Scoring events: optional RFQ_CLOSED, one QUOTE_OPTION_SCORED per option, then TASK_CREATED VENDOR_CHOICE.
- * `extraReceived` lets the caller include a reply that is about to be applied in the same batch.
+ * The simulated "Assess Vendor Quotations": scores every option the vendors who replied quoted. Opus
+ * sends the result inside the vendor-choice off-platform task (spec 06), built in tasks.ts.
  */
-async function scoringEvents(sr: ServiceRequest, close: null | { reason: "DEADLINE" | "ALL_REPLIED" | "MANUAL"; closedBy?: string }, extraReceived?: OpusEvent): Promise<OpusEvent[]> {
+export async function simulatedScoredOptions(sr: ServiceRequest): Promise<{ rfqId: string; options: QuoteOption[] } | null> {
   const b = await getRfqBundle(sr.requestId);
-  if (!b) return [];
+  if (!b) return null;
   const vendors = await getVendors();
-  const received = b.vendors
-    .map((v) => (extraReceived && extraReceived.vendorId === v.vendorId ? { ...v, status: "RECEIVED" as const, receivedAt: String(extraReceived.occurredAt), afterReminder: !!extraReceived.afterReminder } : v))
-    .filter((v) => v.status === "RECEIVED");
-  const raw: RawQuote[] = received.flatMap((v) =>
+  const raw: RawQuote[] = b.vendors.filter((v) => v.status === "RECEIVED").flatMap((v) =>
     generateVendorQuotes(sr, vendors.find((x) => x.vendorId === v.vendorId)!, v.receivedAt).map((q) => ({ ...q, afterReminder: v.afterReminder })),
   );
-  const at = nowIso();
-  const options = scoreQuotes(sr, b.rfq.rfqId, raw, await priorityFn(sr), at);
-  const out: OpusEvent[] = [];
-  if (close) {
-    out.push(ev(sr, "RFQ_CLOSED", {
-      rfqId: b.rfq.rfqId, closeReason: close.reason, closedBy: close.closedBy ?? "", vendorsInvited: b.vendors.length,
-      vendorsReplied: received.length, optionCount: options.length,
-    }));
-  }
-  options.forEach((o) => {
-    out.push(ev(sr, "QUOTE_OPTION_SCORED", {
-      rfqId: o.rfqId, optionId: o.optionId, optionNumber: o.optionNumber, optionTotal: options.length, vendorId: o.vendorId,
-      vendorName: o.vendorName, optionLabel: o.optionLabel, model: o.model, specification: o.specification,
-      unitPrice: o.unitPrice, currency: "MYR", vsPlaceholderPercent: o.vsPlaceholderPercent, leadTimeDays: o.leadTimeDays,
-      warrantyYears: o.warrantyYears, validUntil: o.validUntil, stock: o.stock, quotationRef: o.quotationRef,
-      attachmentName: o.attachmentName, score: o.score, scorePrice: o.scorePrice, scoreLeadTime: o.scoreLeadTime,
-      scoreSpecFit: o.scoreSpecFit, scoreWarranty: o.scoreWarranty, scoreVendorPriority: o.scoreVendorPriority,
-      scoreTerms: o.scoreTerms, flags: o.flags,
-    }));
-  });
-  out.push(taskEvent(sr, "VENDOR_CHOICE", ITP.name, ITP.email));
-  return out;
+  return { rfqId: b.rfq.rfqId, options: scoreQuotes(sr, b.rfq.rfqId, raw, await priorityFn(sr), nowIso()) };
+}
+
+/**
+ * The RFQ_CLOSED event Opus sends when it closes the RFQ. The scores follow as the SCORES_READY
+ * off-platform task (tasks.ts, spec 06), not as QUOTE_OPTION_SCORED / TASK_CREATED events.
+ * `extraReceived` lets the caller include a reply that is about to be applied in the same batch.
+ */
+async function closeEvents(sr: ServiceRequest, close: { reason: "DEADLINE" | "ALL_REPLIED" | "MANUAL"; closedBy?: string }, extraReceived?: OpusEvent): Promise<OpusEvent[]> {
+  const b = await getRfqBundle(sr.requestId);
+  if (!b) return [];
+  const replied = b.vendors.filter((v) => v.status === "RECEIVED" || (extraReceived && extraReceived.vendorId === v.vendorId)).length;
+  return [ev(sr, "RFQ_CLOSED", {
+    rfqId: b.rfq.rfqId, closeReason: close.reason, closedBy: close.closedBy ?? "", vendorsInvited: b.vendors.length, vendorsReplied: replied,
+  })];
 }
 
 async function poDraftEvents(sr: ServiceRequest): Promise<OpusEvent[]> {
@@ -158,9 +148,9 @@ export async function simulateCall(call: CallId, payload: Flat): Promise<OpusEve
       // The no-quote path is out of scope: if nobody has replied, simulate one reply first.
       if (b && !b.vendors.some((v) => v.status === "RECEIVED")) {
         const { event } = await vendorReplyEvent(sr);
-        if (event) return [event, ...(await scoringEvents(sr, { reason: "MANUAL", closedBy: String(payload.closedBy) }, event))];
+        if (event) return [event, ...(await closeEvents(sr, { reason: "MANUAL", closedBy: String(payload.closedBy) }, event))];
       }
-      return scoringEvents(sr, { reason: "MANUAL", closedBy: String(payload.closedBy) });
+      return closeEvents(sr, { reason: "MANUAL", closedBy: String(payload.closedBy) });
     }
     case "F": return poDraftEvents(sr);
     case "G":
@@ -192,11 +182,11 @@ export async function simulateAction(srId: string, action: SimAction): Promise<O
     if (sr.status !== "WAITING_FOR_QUOTES") return [];
     const { event, allReplied } = await vendorReplyEvent(sr);
     if (!event) return [];
-    return allReplied ? [event, ...(await scoringEvents(sr, { reason: "ALL_REPLIED" }, event))] : [event];
+    return allReplied ? [event, ...(await closeEvents(sr, { reason: "ALL_REPLIED" }, event))] : [event];
   }
   switch (sr.status) {
     // AI_REVIEW is advanced by simulateHodTaskDispatch (tasks.ts), from the demo/simulate route.
-    case "SCORING": return scoringEvents(sr, null);
+    // SCORING is advanced by simulateScoringTaskDispatch (tasks.ts, spec 06), from the demo/simulate route.
     case "PO_DRAFTING": return poDraftEvents(sr);
   }
   return [];

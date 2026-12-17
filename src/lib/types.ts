@@ -211,8 +211,6 @@ export interface QuoteOption {
 export interface VendorChoice {
   requestId: string;
   optionId: string;
-  reason: string;
-  reasonOther: string;
   chosenBy: string;
   chosenAt: string;
 }
