@@ -9,7 +9,8 @@ import type {
 } from "../types";
 import { draftPo, generateAiReview, generateVendorQuotes, rfqVendorFrom, scoreQuotes, type RawQuote } from "../opus/generators";
 import { estimate } from "../rules";
-import { srCaseFields } from "../opus/fields";
+import { approvedSrJson, srCaseFields } from "../opus/fields";
+import { rfqEmailHtml } from "../html";
 
 const t = (s: string) => `${s.replace(" ", "T")}:00+08:00`;
 
@@ -143,7 +144,7 @@ export interface SeedBundle {
   options: QuoteOption[];
   choices: VendorChoice[];
   pos: PurchaseOrder[];
-  /** Open off-platform tasks (specs 02, 03, 04), with simulated sim:// callbacks */
+  /** Open off-platform tasks (specs 02 to 05), with simulated sim:// callbacks */
   opusTasks: OpusTask[];
   seq: { sr: number; po: number; rfq: number };
 }
@@ -151,9 +152,19 @@ export interface SeedBundle {
 /**
  * A seeded off-platform task, as Opus would have dispatched it: HOD approval round 1 (spec 02) for
  * WITH_HOD round 1; requester revision (spec 03) for RETURNED, whose input is the HOD's Response JSON;
- * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON.
+ * HOD approval round 2 (spec 04) for WITH_HOD round 2, whose input is the revision's Response JSON;
+ * vendor selection (spec 05) for SELECT_VENDORS, whose input is the approving round's Response JSON
+ * with the Email RFQ Generator's emailDraft and category.
  */
 function seedTask(s: ServiceRequest): OpusTask {
+  if (s.status === "SELECT_VENDORS") {
+    const srJson = { ...approvedSrJson(s), emailDraft: rfqEmailHtml(s), category: hw(s.hardwareType).category };
+    return {
+      requestId: s.requestId, executionId: s.openTaskId, taskType: "VENDOR_SELECTION", revisionRound: s.revisionRound,
+      callbackUrl: `sim://callback/${s.openTaskId}`, callbackToken: `seed-${s.openTaskId}`, callbackTokenHeader: "X-Opus-Callback-Token",
+      srInput: JSON.stringify(srJson), receivedAt: s.taskCreatedAt,
+    };
+  }
   const srJson: Record<string, unknown> = { ...srCaseFields(s), aiReviewStatus: s.aiReviewStatus, aiDecision: s.aiDecision, aiComment: s.aiComment };
   const revision = s.status === "RETURNED";
   const round2 = s.revisionRound >= 1;
@@ -561,6 +572,7 @@ export function buildSeed(): SeedBundle {
     });
     srs.push(s);
     front(s, "2026-12-14 11:00", "2026-12-15 09:40", "Approved for the new joiner.");
+    act(s.requestId, "2026-12-15 09:40", "AI agent", "AI_AGENT", "RFQ email drafted", "", true);
   }
 
   /* ---------------- SR-1048 · with HOD, round 2 (Wei Tan) ---------------- */
@@ -605,8 +617,23 @@ export function buildSeed(): SeedBundle {
     justification: "",
   }));
 
-  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1).map(seedTask);
-  return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1050, po: 41, rfq: 0 } };
+  /* ---------------- SR-1051 · HOD approved, Opus drafting the RFQ email (spec 05) ---------------- */
+  {
+    const s = sr({
+      requestId: "SR-1051", status: "RFQ_DRAFTING", hardwareType: "27-inch monitor", quantity: 5,
+      requestedFor: "aisyah.rahman@company.example, wei.tan@company.example, arjun.menon@company.example, mei.ling@company.example, hafiz.ismail@company.example",
+      description: "Monitors should have a height-adjustable stand and a USB-C input, to work with the team's existing laptop docks.",
+      submittedAt: t("2026-12-15 15:40"), hodApprovedAt: t("2026-12-16 10:15"), neededBy: "2026-12-30",
+      justification: "The infrastructure team is moving to dual-screen workstations for monitoring dashboards. Five engineers currently share two older 22-inch screens.",
+      updatedAt: t("2026-12-16 10:15"),
+    });
+    srs.push(s);
+    front(s, "2026-12-15 15:40");
+    act(s.requestId, "2026-12-16 10:15", "Daniel Lim", "PERSON", "Approved by Daniel Lim", "");
+  }
+
+  const opusTasks = srs.filter((s) => (s.status === "WITH_HOD" || s.status === "RETURNED") && s.revisionRound === 0 || s.status === "WITH_HOD" && s.revisionRound === 1 || s.status === "SELECT_VENDORS").map(seedTask);
+  return { srs, activities, rfqs, rfqVendors, options, choices, pos, opusTasks, seq: { sr: 1051, po: 41, rfq: 0 } };
 }
 
 function addMin(hhmm: string, mins: number) {

@@ -1,0 +1,49 @@
+{
+  "requestId": "SR-1051",
+  "submittedAt": "2026-12-15T15:40:00+08:00",
+  "status": "SUBMITTED",
+  "revisionRound": 0,
+  "requesterName": "Aisyah Rahman",
+  "requesterEmail": "aisyah.rahman@company.example",
+  "country": "Malaysia",
+  "businessUnit": "GB",
+  "companyName": "Gamuda Berhad",
+  "departmentName": "Information Technology",
+  "costCentre": "IT-1100",
+  "requestType": "Request new asset",
+  "hardwareType": "27-inch monitor",
+  "placeholderUnitPrice": 900,
+  "currency": "MYR",
+  "quantity": 5,
+  "estimatedTotal": 4500,
+  "requestedFor": "aisyah.rahman@company.example, wei.tan@company.example, arjun.menon@company.example, mei.ling@company.example, hafiz.ismail@company.example",
+  "description": "Monitors should have a height-adjustable stand and a USB-C input, to work with the team's existing laptop docks.",
+  "deliveryAddress": "Head office, Level 5, IT Infrastructure team",
+  "neededBy": "2026-12-30",
+  "hodName": "Daniel Lim",
+  "hodEmail": "daniel.lim@company.example",
+  "justification": "The infrastructure team is moving to dual-screen workstations for monitoring dashboards. Five engineers currently share two older 22-inch screens.",
+  "aiReviewStatus": true,
+  "aiDecision": "RETURN",
+  "aiComment": "Quantity: 4 items requested for 3 people. Please confirm who the fourth monitor is for, or reduce to 3.",
+  "hodReviewStatus": false,
+  "commentToRequestorR1": "Which desks are these for? The war room only has three seats.",
+  "changedFields": "quantity, estimatedTotal, justification",
+  "resubmittedAt": "2026-12-14T15:30:00+08:00",
+  "hodReviewStatusR2": true,
+  "commentToRequestorR2": "",
+  "emailDraft": "<p><strong>Subject: [SR-1051] RFQ – 27-inch monitor × 5</strong></p><p>Dear vendor,</p><p>Please quote for 5 × 27-inch monitor, delivered to Head office, Level 5, IT Infrastructure team by 30 Dec 2026. Include:</p><ul><li>Unit price and currency</li><li>Quote validity</li><li>Stock available</li><li>Delivery lead time</li><li>Warranty and full specification</li></ul><p>Keep the subject line when you reply.</p>",
+  "category": "Monitors",
+  "vendors": [
+    {
+      "vendorId": "V-100234",
+      "vendorName": "Northwind Tech Supplies",
+      "vendorEmail": "sales@northwind.example"
+    },
+    {
+      "vendorId": "V-100311",
+      "vendorName": "Meridian Computer Sdn Bhd",
+      "vendorEmail": "quotes@meridian.example"
+    }
+  ]
+}

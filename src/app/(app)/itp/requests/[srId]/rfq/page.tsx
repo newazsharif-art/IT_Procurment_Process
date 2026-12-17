@@ -9,7 +9,7 @@ export default async function RfqPage({ params }: { params: Promise<{ srId: stri
   const { srId } = await params;
   const sr = await getSR(srId);
   if (!sr) notFound();
-  if (sr.status === "SELECT_VENDORS") redirect(`/itp/requests/${srId}/vendors`);
+  if (sr.status === "SELECT_VENDORS" || sr.status === "RFQ_DRAFTING") redirect(`/itp/requests/${srId}/vendors`);
   const b = await getRfqBundle(srId);
   if (!b) notFound();
   return <RfqTracker sr={sr} rfq={b.rfq} vendors={b.vendors} simulated={opusMode() === "simulated"} />;

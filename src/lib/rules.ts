@@ -49,6 +49,7 @@ export const REQUESTER_LABEL: Record<SrStatus, string> = {
   AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
   RETURNED: "Returned to requester · Round 1",
+  RFQ_DRAFTING: "With IT Procurement",
   SELECT_VENDORS: "With IT Procurement",
   WAITING_FOR_QUOTES: "Waiting for quotes",
   SCORING: "Waiting for quotes",
@@ -67,6 +68,7 @@ export const STAFF_LABEL: Record<SrStatus, string> = {
   AI_REVIEW: "AI agent checks",
   WITH_HOD: "With HOD",
   RETURNED: "Returned to requester · Round 1",
+  RFQ_DRAFTING: "Drafting RFQ email",
   SELECT_VENDORS: "Select vendors",
   WAITING_FOR_QUOTES: "Waiting for quotes",
   SCORING: "AI scoring",
@@ -89,6 +91,7 @@ export function statusTone(s: SrStatus): ChipTone {
     case "WAITING_FOR_QUOTES": return "warning";
     case "AI_REVIEW":
     case "SCORING":
+    case "RFQ_DRAFTING":
     case "PO_DRAFTING": return "tertiary";
     case "DRAFT": return "neutral";
     case "SCORES_READY":
@@ -111,13 +114,13 @@ export function statusLabel(s: SrStatus, role: Role, revisionRound?: number): st
 }
 
 export const OPEN_STATUSES: SrStatus[] = [
-  "AI_REVIEW", "WITH_HOD", "RETURNED", "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING",
+  "AI_REVIEW", "WITH_HOD", "RETURNED", "RFQ_DRAFTING", "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING",
   "SCORES_READY", "PO_DRAFTING", "PO_FIRST_REVIEW", "PO_WITH_HOD", "PO_SECOND_REVIEW",
 ];
 
 /** Statuses IT Procurement works with */
 export const ITP_STATUSES: SrStatus[] = [
-  "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING", "SCORES_READY", "PO_DRAFTING",
+  "RFQ_DRAFTING", "SELECT_VENDORS", "WAITING_FOR_QUOTES", "SCORING", "SCORES_READY", "PO_DRAFTING",
   "PO_FIRST_REVIEW", "PO_WITH_HOD", "PO_SECOND_REVIEW",
 ];
 

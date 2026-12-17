@@ -7,7 +7,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ srId: s
   if (!u) return unauthorized();
   const { srId } = await params;
   return handle(async () => {
-    const b = await readJson<{ vendorIds: string[]; quoteDeadline: string }>(req);
-    return sendRfq(u, srId, Array.isArray(b.vendorIds) ? b.vendorIds : [], b.quoteDeadline);
+    const b = await readJson<{ vendorIds: string[]; quoteDeadline: string; emailDraft: string }>(req);
+    return sendRfq(u, srId, Array.isArray(b.vendorIds) ? b.vendorIds : [], b.quoteDeadline, b.emailDraft);
   });
 }

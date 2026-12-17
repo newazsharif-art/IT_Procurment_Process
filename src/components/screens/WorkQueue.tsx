@@ -57,7 +57,7 @@ export default function WorkQueue({ title, subtitle, cards, rows, simulated, app
                   <TableCell><Typography variant="body2">{r.since}</Typography></TableCell>
                   <TableCell align="right">
                     <Stack direction="row" gap={1} justifyContent="flex-end">
-                      {simulated && (r.status === "SCORING" || r.status === "PO_DRAFTING") && <SimStep srId={r.id} label={r.status === "SCORING" ? "Score now" : "Draft PO now"} />}
+                      {simulated && (r.status === "SCORING" || r.status === "PO_DRAFTING" || r.status === "RFQ_DRAFTING") && <SimStep srId={r.id} label={r.status === "SCORING" ? "Score now" : r.status === "RFQ_DRAFTING" ? "Draft RFQ now" : "Draft PO now"} />}
                       <Button component={Link} href={r.action.href} size="small" variant={["Select vendors", "Choose vendor", "Review PO"].includes(r.action.label) ? "contained" : "text"}>{r.action.label}</Button>
                     </Stack>
                   </TableCell>

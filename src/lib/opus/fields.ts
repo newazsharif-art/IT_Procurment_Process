@@ -17,3 +17,23 @@ export function srCaseFields(sr: ServiceRequest, submittedAt = sr.submittedAt): 
     justification: sr.justification,
   };
 }
+
+/**
+ * The SR JSON as the approving HOD round's "Response JSON" would carry it (specs 02 to 04): call A
+ * fields, the round-1 AI result, and the HOD keys of each round. The input of the Email RFQ Generator,
+ * which appends emailDraft before the vendor-selection task (specs/05-spec-selectVendorsForRfq.md).
+ */
+export function approvedSrJson(sr: ServiceRequest): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    ...srCaseFields(sr), aiReviewStatus: sr.aiReviewStatus, aiDecision: sr.aiDecision, aiComment: sr.aiComment,
+  };
+  if (sr.revisionRound >= 1) {
+    Object.assign(out, {
+      hodReviewStatus: false, commentToRequestorR1: sr.lastReturnComment ?? "", status: "RESUBMITTED", revisionRound: 1,
+      changedFields: sr.changedFields ?? "", resubmittedAt: sr.resubmittedAt ?? "", hodReviewStatusR2: true, commentToRequestorR2: "",
+    });
+  } else {
+    Object.assign(out, { hodReviewStatus: true, commentToRequestorR1: "" });
+  }
+  return out;
+}

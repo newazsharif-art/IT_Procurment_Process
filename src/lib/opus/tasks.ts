@@ -5,28 +5,30 @@ import "server-only";
  * - completeHodReview / completeRequesterRevisionR1: portal → Opus, the task's callback with its
  *   "Response JSON" output.
  * Specs: 02-spec-approveServiceRequestR1 (WITH_HOD_R1), 03-spec-reviseServiceRequestR1 (RETURNED_R1),
- * 04-spec-approveServiceRequestR2 (WITH_HOD_R2).
+ * 04-spec-approveServiceRequestR2 (WITH_HOD_R2), 05-spec-selectVendorsForRfq (SELECT_VENDORS).
  * Off-platform task docs: https://developer.opus.com/tasks/off-platform-task
  */
 import type { Activity, AiDecision, OpusTask, ServiceRequest, TaskType } from "../types";
-import { getOpusTask, getSR, opusTaskOps, writeSR } from "../repo";
+import { getHardware, getOpusTask, getSR, opusTaskOps, writeSR } from "../repo";
 import { completeOffPlatformTask, opusHost, opusMode } from "./client";
 import { EventError, handleOpusEvent } from "./events";
 import { simulateCall, simulatedAiResult } from "./simulator";
-import { srCaseFields } from "./fields";
+import { approvedSrJson, srCaseFields } from "./fields";
 import { nowIso } from "../format";
+import { rfqEmailHtml } from "../html";
 
 /**
  * Which off-platform task a dispatch is for: the taskType query parameter of the webhook URL
  * (POST /api/opus/tasks?taskType=WITH_HOD_R1). Opus does not say it in the body.
  */
-export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2"] as const;
+export const DISPATCH_TASK_TYPES = ["WITH_HOD_R1", "RETURNED_R1", "WITH_HOD_R2", "SELECT_VENDORS"] as const;
 export type DispatchTaskType = (typeof DISPATCH_TASK_TYPES)[number];
 
 /**
  * Per off-platform task: the Opus node's input keys (SR JSON, Case ID), the output the portal fills
  * ("Response JSON", json_string), the portal's task type while it is open, and the SR's revisionRound
  * at that step (WITH_HOD_R1 and WITH_HOD_R2 share HOD_SR_REVIEW; the round tells them apart).
+ * revisionRound -1: any round (the stored task takes the SR's).
  */
 export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; caseInput: string; output: string; taskType: TaskType; revisionRound: number }> = {
   // spec 02: "Approve Procurement Request Round 1"
@@ -44,15 +46,30 @@ export const TASKS: Record<DispatchTaskType, { node: string; srInput: string; ca
     node: "Approve Procurement Request - Round 2", srInput: "workflow_input_oia910jgk",
     caseInput: "workflow_input_yix1gsbl2", output: "workflow_output_13g3m8h3q", taskType: "HOD_SR_REVIEW", revisionRound: 1,
   },
+  // spec 05: "Select Vendors For RFQ", after the HOD approves in either round
+  SELECT_VENDORS: {
+    node: "Select Vendors For RFQ", srInput: "workflow_input_701sr6g1c",
+    caseInput: "workflow_input_hlzx9efo2", output: "workflow_output_4yrcn1ys3", taskType: "VENDOR_SELECTION", revisionRound: -1,
+  },
 };
 
 /** The task config for a stored task, from its task type and round. */
 const taskConfigFor = (t: OpusTask) =>
-  t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
+  t.taskType === "VENDOR_SELECTION" ? TASKS.SELECT_VENDORS
+    : t.taskType === "REQUESTER_REVISION" ? TASKS.RETURNED_R1 : t.revisionRound >= 1 ? TASKS.WITH_HOD_R2 : TASKS.WITH_HOD_R1;
 
 /** Whether the stored task is the HOD review for the SR's current round (spec 02 5.1, spec 04 5.1). */
 export const isHodTaskFor = (t: OpusTask | null, sr: ServiceRequest) =>
   !!t && t.taskType === "HOD_SR_REVIEW" && t.revisionRound === sr.revisionRound;
+
+/** Whether the stored task is the vendor-selection task (spec 05 5.1). */
+export const isVendorTask = (t: OpusTask | null) => !!t && t.taskType === "VENDOR_SELECTION";
+
+/** The RFQ email Opus drafted (emailDraft in the task's input), "" if none. Server-side only. */
+export function opusEmailDraft(t: OpusTask): string {
+  const v = parseJsonValue(t.srInput)?.obj.emailDraft;
+  return typeof v === "string" ? v.trim() : "";
+}
 
 export function dispatchTaskType(v: string | null): DispatchTaskType {
   if (!v) throw new EventError("taskType query parameter is required");
@@ -156,7 +173,7 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
   const round = Number(d.sr.revisionRound ?? 0);
   const at = nowIso();
   const task: OpusTask = {
-    requestId, executionId: d.executionId, taskType: cfg.taskType, revisionRound: cfg.revisionRound,
+    requestId, executionId: d.executionId, taskType: cfg.taskType, revisionRound: cfg.revisionRound < 0 ? sr.revisionRound : cfg.revisionRound,
     callbackUrl: d.callback.url, callbackToken: d.callback.token, callbackTokenHeader: d.callback.tokenHeader,
     srInput: d.srRaw, receivedAt: at,
   };
@@ -189,6 +206,28 @@ export async function handleTaskDispatch(taskType: DispatchTaskType, body: unkno
     if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
     next = { ...sr, openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
     acts = [{ requestId, at, actorName: "Opus", actorType: "OPUS", action: `Sent to ${sr.hodName} for review`, comment: "Round 2 of 2 · final" }];
+  } else if (taskType === "SELECT_VENDORS") {
+    // SELECT_VENDORS (spec 05): the HOD approved (either round) and the Email RFQ Generator drafted the
+    // email. A missing draft does not block: IT Procurement writes it on P2.
+    if (sr.status !== "RFQ_DRAFTING" || round !== sr.revisionRound) {
+      throw new EventError(`${requestId} is not waiting for vendor selection`, 409);
+    }
+    const approved = sr.revisionRound >= 1 ? d.sr.hodReviewStatusR2 : d.sr.hodReviewStatus;
+    if (!(approved === true || approved === "true")) throw new EventError(`${requestId} was not approved by the HOD`, 409);
+    if (open) throw new EventError(`${requestId} already has an open Opus task`, 409);
+    const category = String(d.sr.category ?? "").trim();
+    if (category) {
+      const own = (await getHardware()).find((h) => h.hardwareType === sr.hardwareType)?.category;
+      if (own && own !== category) console.warn(`${requestId}: Opus category "${category}" differs from the portal's "${own}"; using the portal's`);
+    }
+    const draft = typeof d.sr.emailDraft === "string" ? d.sr.emailDraft.trim() : "";
+    next = { ...sr, status: "SELECT_VENDORS", openTaskId: d.executionId, openTaskType: cfg.taskType, taskCreatedAt: at, updatedAt: at };
+    acts = [
+      draft
+        ? { requestId, at, actorName: "AI agent", actorType: "AI_AGENT", action: "RFQ email drafted", comment: "", internal: true }
+        : { requestId, at, actorName: "AI agent", actorType: "AI_AGENT", action: "RFQ email not drafted", comment: String(d.sr.emailError ?? "").trim(), internal: true },
+      { requestId, at, actorName: "Opus", actorType: "OPUS", action: "Sent to IT Procurement to select vendors", comment: "" },
+    ];
   } else {
     // RETURNED_R1 (spec 03): the HOD returned the SR in round 1; the requester revises it.
     const hod = d.sr.hodReviewStatus;
@@ -222,6 +261,28 @@ export async function completeHodReview(task: OpusTask, decision: "APPROVE" | "R
   const response = JSON.stringify(out);
   await completeOffPlatformTask(
     "B", `Complete task HOD_SR_REVIEW (round ${r2 ? 2 : 1})`,
+    { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
+    { [taskConfigFor(task).output]: response },
+  );
+  return response;
+}
+
+export interface SelectedVendor { vendorId: string; vendorName: string; vendorEmail: string }
+
+/**
+ * Completes the vendor-selection task: Response JSON = the SR JSON exactly as Opus sent it, with
+ * emailDraft set to the email IT Procurement sent (in place; added if missing) and a vendors array
+ * appended (spec 05, 6). Not flat: vendors is an array of objects inside the json_string.
+ * Throws OpusCallbackError if Opus does not accept it.
+ */
+export async function completeVendorSelection(task: OpusTask, vendors: SelectedVendor[], emailDraft: string): Promise<string> {
+  const out: Record<string, unknown> = { ...(parseJsonValue(task.srInput)?.obj ?? {}) };
+  delete out.vendors;
+  out.emailDraft = emailDraft;
+  out.vendors = vendors.map((v) => ({ vendorId: v.vendorId, vendorName: v.vendorName, vendorEmail: v.vendorEmail }));
+  const response = JSON.stringify(out);
+  await completeOffPlatformTask(
+    "D", "Complete task VENDOR_SELECTION",
     { url: task.callbackUrl, token: task.callbackToken, tokenHeader: task.callbackTokenHeader },
     { [taskConfigFor(task).output]: response },
   );
@@ -285,13 +346,40 @@ export async function simulateHodTaskDispatch(requestId: string): Promise<string
 }
 
 /**
- * Simulated mode only: what the workflow does after a HOD decision. Approve → the VENDOR_SELECTION
- * task (event). Round-1 return → the requester-revision off-platform task (spec 03), whose input is
+ * Simulated mode only: the Email RFQ Generator appends emailDraft (the portal's standard draft) and
+ * category to the approving round's Response JSON, then Opus dispatches the vendor-selection task
+ * (spec 05). Without a Response JSON (e.g. a seeded SR), it is rebuilt from the SR.
+ */
+export async function simulateVendorTaskDispatch(requestId: string, hodResponse = ""): Promise<string[]> {
+  if (opusMode() === "live") return [];
+  const sr = await getSR(requestId);
+  if (!sr || sr.status !== "RFQ_DRAFTING") return [];
+  const base = parseJsonValue(hodResponse)?.obj ?? approvedSrJson(sr);
+  const category = (await getHardware()).find((h) => h.hardwareType === sr.hardwareType)?.category ?? "";
+  const json = JSON.stringify({ ...base, emailDraft: rfqEmailHtml(sr), category });
+  await handleTaskDispatch("SELECT_VENDORS", simDispatch("SELECT_VENDORS", requestId, json, sr.opusCaseId));
+  return ["VENDOR_SELECTION task dispatched"];
+}
+
+/** Simulated mode only: after the vendor-selection callback, Opus emails the RFQ (RFQ_SENT). */
+export async function simulateAfterVendorSelection(payload: Record<string, string | number>) {
+  if (opusMode() === "live") return;
+  const events = await simulateCall("D", payload);
+  for (const e of events) await handleOpusEvent(e);
+}
+
+/**
+ * Simulated mode only: what the workflow does after a HOD decision. Approve → the Email RFQ Generator,
+ * then the vendor-selection off-platform task (spec 05). Round-1 return → the requester-revision off-platform task (spec 03), whose input is
  * the HOD's Response JSON. Round-2 return → CASE_ENDED (cancelled); the SR is already CANCELLED.
  */
 export async function simulateAfterHodReview(requestId: string, revisionRound: number, decision: "APPROVE" | "RETURN", hodResponse: string) {
   if (opusMode() === "live") return;
-  if (decision === "RETURN" && revisionRound === 0) {
+  if (decision === "APPROVE") {
+    await simulateVendorTaskDispatch(requestId, hodResponse);
+    return;
+  }
+  if (revisionRound === 0) {
     const sr = await getSR(requestId);
     if (sr) await handleTaskDispatch("RETURNED_R1", simDispatch("RETURNED_R1", requestId, hodResponse, sr.opusCaseId));
     return;

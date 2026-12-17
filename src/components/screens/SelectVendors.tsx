@@ -5,30 +5,44 @@ import {
   Alert, Box, Button, Checkbox, CircularProgress, Divider, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography, useTheme,
 } from "@mui/material";
 import Icon from "../Icon";
-import { InfoNote, KeyValueGrid, PageHeader, SectionCard, ToneChip, postJson } from "../ui";
+import EmailDraftEditor from "../EmailDraftEditor";
+import { InfoNote, KeyValueGrid, PageHeader, SectionCard, SimulationBar, ToneChip, postJson } from "../ui";
+import StatusChip from "../StatusChip";
 import type { ServiceRequest } from "@/lib/types";
 import { fmtDate, fmtDateTime, money } from "@/lib/format";
 
 export interface VendorRow { vendorId: string; vendorName: string; vendorEmail: string; priority: number; avgReply: string; lastQuote: string }
 
-export default function SelectVendors({ sr, category, vendors, defaultDeadline, minDeadline }: { sr: ServiceRequest; category: string; vendors: VendorRow[]; defaultDeadline: string; minDeadline: string }) {
+/**
+ * P2 · Select vendors for RFQ (spec 05). The RFQ email starts from Opus's draft (or the portal's
+ * standard draft when Opus sent none) and can be edited; it is sent to Opus with the selected vendors.
+ */
+export default function SelectVendors({
+  sr, category, vendors, defaultDeadline, minDeadline, taskOpen, opusDraftHtml, standardDraftHtml, simulated,
+}: {
+  sr: ServiceRequest; category: string; vendors: VendorRow[]; defaultDeadline: string; minDeadline: string;
+  taskOpen: boolean; opusDraftHtml: string; standardDraftHtml: string; simulated: boolean;
+}) {
   const router = useRouter();
   const t = useTheme().palette.m3;
   const [selected, setSelected] = useState<string[]>(vendors.slice(0, 3).map((v) => v.vendorId));
   const [deadline, setDeadline] = useState(defaultDeadline); // YYYY-MM-DDTHH:mm, MYT wall time
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const hasOpusDraft = !!opusDraftHtml;
+  const [draft, setDraft] = useState("");
+  const [edited, setEdited] = useState(false);
+  const draftHasText = draft.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim().length > 0;
 
   const deadlineIso = deadline ? `${deadline}:00+08:00` : "";
   const d = deadlineIso ? new Date(deadlineIso) : null;
   const valid = d && !isNaN(d.getTime());
   const reminderIso = valid ? `${new Date(d!.getTime() - 24 * 3600_000 + 8 * 3600_000).toISOString().slice(0, 10)}T09:00:00+08:00` : "";
-  const subject = `[${sr.requestId}] RFQ – ${sr.hardwareType} × ${sr.quantity}`;
   const toggle = (id: string) => setSelected((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
   async function send() {
     setBusy(true); setErr(null);
-    const { ok, data } = await postJson(`/api/requests/${sr.requestId}/rfq`, { vendorIds: selected, quoteDeadline: deadlineIso });
+    const { ok, data } = await postJson(`/api/requests/${sr.requestId}/rfq`, { vendorIds: selected, quoteDeadline: deadlineIso, emailDraft: draft });
     setBusy(false);
     if (!ok) { setErr(data.error ?? "Something went wrong"); return; }
     router.push(`/itp/requests/${sr.requestId}/rfq`);
@@ -40,9 +54,15 @@ export default function SelectVendors({ sr, category, vendors, defaultDeadline, 
       <PageHeader
         back={{ href: "/itp/rfqs", label: "RFQs" }}
         title={`Select vendors · ${sr.requestId}`}
-        chips={<ToneChip label="Select vendors" tone="primary" size="medium" />}
+        chips={taskOpen ? <ToneChip label="Select vendors" tone="primary" size="medium" /> : <StatusChip status={sr.status} role="itp" size="medium" />}
       />
-      <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(0, 2fr)", gap: 3, alignItems: "start" }}>
+      {!taskOpen && simulated && sr.status === "RFQ_DRAFTING" && (
+        <SimulationBar srId={sr.requestId} actions={[{ action: "advance", label: "Run Email RFQ Generator", icon: "auto_awesome" }]} />
+      )}
+      {!taskOpen && (
+        <Box sx={{ mb: 2 }}><InfoNote tone="tertiary" icon="auto_awesome">Opus is drafting the RFQ email. Refresh in a moment.</InfoNote></Box>
+      )}
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: taskOpen ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr)" }, gap: 3, alignItems: "start" }}>
         <Stack gap={3}>
           <SectionCard title="Request" icon="description" dense>
             <KeyValueGrid items={[
@@ -63,9 +83,9 @@ export default function SelectVendors({ sr, category, vendors, defaultDeadline, 
                 {vendors.map((v) => {
                   const on = selected.includes(v.vendorId);
                   return (
-                    <TableRow key={v.vendorId} hover selected={on} onClick={() => toggle(v.vendorId)} sx={{ cursor: "pointer", "&.Mui-selected": { bgcolor: t.primaryContainer + "66" } }}>
+                    <TableRow key={v.vendorId} hover={taskOpen} selected={on} onClick={() => taskOpen && toggle(v.vendorId)} sx={{ cursor: taskOpen ? "pointer" : "default", "&.Mui-selected": { bgcolor: t.primaryContainer + "66" } }}>
                       <TableCell padding="checkbox">
-                        <Checkbox checked={on} onClick={(e) => e.stopPropagation()} onChange={() => toggle(v.vendorId)} slotProps={{ input: { "aria-label": `Send RFQ to ${v.vendorName}` } }} />
+                        <Checkbox checked={on} disabled={!taskOpen} onClick={(e) => e.stopPropagation()} onChange={() => toggle(v.vendorId)} slotProps={{ input: { "aria-label": `Send RFQ to ${v.vendorName}` } }} />
                       </TableCell>
                       <TableCell>{v.priority}</TableCell>
                       <TableCell><Typography variant="body2" sx={{ fontWeight: 500 }}>{v.vendorName}</Typography><Typography variant="caption" color="text.secondary">{v.vendorId} · {v.vendorEmail}</Typography></TableCell>
@@ -79,7 +99,8 @@ export default function SelectVendors({ sr, category, vendors, defaultDeadline, 
             <Box sx={{ mt: 2 }}><InfoNote>Only registered vendors are listed. Adding a new vendor is outside this demo.</InfoNote></Box>
           </SectionCard>
         </Stack>
-        <Stack gap={3} sx={{ position: "sticky", top: 88 }}>
+        {taskOpen && (
+        <Stack gap={3}>
           <SectionCard title="RFQ email" icon="mail" id="email-h">
             <Stack gap={2}>
               <TextField label="Quote deadline (MYT)" type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)}
@@ -92,27 +113,34 @@ export default function SelectVendors({ sr, category, vendors, defaultDeadline, 
                 </Stack>
               )}
               <Divider />
-              <Box sx={{ bgcolor: t.surfaceContainer, borderRadius: 2, p: 2 }}>
+              {!hasOpusDraft && (
+                <InfoNote>Opus didn't draft this email. A standard RFQ email is filled in; edit it as needed.</InfoNote>
+              )}
+              <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
                 <Typography variant="caption" color="text.secondary">To: {selected.length} vendor{selected.length === 1 ? "" : "s"}, one email each</Typography>
-                <Typography variant="body2" sx={{ fontWeight: 500, mt: 0.5 }}>Subject: {subject}</Typography>
-                <Typography variant="body2" sx={{ mt: 1.5 }}>Dear vendor,</Typography>
-                <Typography variant="body2" sx={{ mt: 1 }}>
-                  Please quote for {sr.quantity} × {sr.hardwareType}{sr.description ? ` (${sr.description})` : ""}, delivered to {sr.deliveryAddress} by {fmtDate(sr.neededBy)}.
-                  {valid ? ` Please reply by ${fmtDateTime(deadlineIso)}.` : ""} Include:
-                </Typography>
-                <Box component="ul" sx={{ my: 1, pl: 2.5, typography: "body2" }}>
-                  <li>Unit price and currency</li><li>Quote validity</li><li>Stock available</li><li>Delivery lead time</li><li>Warranty and full specification</li>
-                </Box>
-                <Typography variant="body2">Keep the subject line when you reply.</Typography>
-              </Box>
+                {edited && <ToneChip label="Edited" tone="secondary" />}
+              </Stack>
+              <EmailDraftEditor
+                id="rfq-email"
+                label="Email draft"
+                initialHtml={hasOpusDraft ? opusDraftHtml : standardDraftHtml}
+                resetLabel={hasOpusDraft ? "Reset to Opus draft" : "Reset to standard draft"}
+                onChange={setDraft}
+                onEditedChange={setEdited}
+                disabled={busy}
+              />
+              <Typography id="rfq-email-help" variant="caption" color="text.secondary">
+                Sent to each vendor as written. Prices, budgets and internal comments must not be added.
+              </Typography>
             </Stack>
           </SectionCard>
           {err && <Alert severity="error">{err}</Alert>}
-          <Button variant="contained" size="large" onClick={send} disabled={busy || selected.length === 0 || !valid}
+          <Button variant="contained" size="large" onClick={send} disabled={busy || selected.length === 0 || !valid || !draftHasText}
             startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Icon name="send" size={18} />}>
             Send RFQ to {selected.length} vendor{selected.length === 1 ? "" : "s"}
           </Button>
         </Stack>
+        )}
       </Box>
     </>
   );
