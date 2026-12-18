@@ -1,6 +1,6 @@
 import React from "react";
 import { Document, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
-import type { PurchaseOrder, ServiceRequest } from "../types";
+import type { PurchaseOrder } from "../types";
 import { fmtDate, fmtDateTime, moneyPo } from "../format";
 import { accountAssignmentLabel } from "../rules";
 
@@ -20,7 +20,10 @@ const s = StyleSheet.create({
   footer: { position: "absolute", bottom: 28, left: 40, right: 40, textAlign: "center", fontSize: 8, color: "#74777F", borderTopWidth: 1, borderTopColor: "#C4C6D0", paddingTop: 8 },
 });
 
-export function PoDocument({ po, sr }: { po: PurchaseOrder; sr: ServiceRequest | null }) {
+/** "Bill to" values from the portal's records (poBillTo in store.ts), not from the drafted PO. */
+export interface PoBillTo { companyName: string; companyCode: string; costCentre: string }
+
+export function PoDocument({ po, billTo }: { po: PurchaseOrder; billTo: PoBillTo }) {
   return (
     <Document title={`${po.poId} purchase order`} author="IT Procurement Request Portal (demo)">
       <Page size="A4" style={s.page}>
@@ -44,9 +47,9 @@ export function PoDocument({ po, sr }: { po: PurchaseOrder; sr: ServiceRequest |
           </View>
           <View style={s.box}>
             <Text style={s.label}>Bill to</Text>
-            <Text style={s.bold}>{sr?.companyName ?? "Gamuda Berhad"}</Text>
-            <Text>Company code {po.companyCode}</Text>
-            <Text>Cost centre {po.costCentre} · Plant {po.plant}</Text>
+            <Text style={s.bold}>{billTo.companyName}</Text>
+            <Text>Company code {billTo.companyCode}</Text>
+            <Text>Cost centre {billTo.costCentre}</Text>
           </View>
           <View style={s.box}>
             <Text style={s.label}>Deliver to</Text>

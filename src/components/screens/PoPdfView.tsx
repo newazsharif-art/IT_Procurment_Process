@@ -3,13 +3,14 @@ import { Box, Button, Divider, Paper, Stack, Table, TableBody, TableCell, TableH
 import Icon from "../Icon";
 import { ActivityTimeline, InfoNote, KeyValueGrid, PageHeader, SectionCard, ToneChip, type ActivityData } from "../ui";
 import type { PurchaseOrder, ServiceRequest } from "@/lib/types";
+import type { PoBillTo } from "@/lib/pdf/PoDocument";
 import { accountAssignmentLabel } from "@/lib/rules";
 import { fmtDate, fmtDateTime, moneyPo } from "@/lib/format";
 
 // The A4 preview is always shown as paper (light), whatever the theme.
 const ink = "#1A1B20", muted = "#44474F", line = "#C4C6D0", brand = "#2459A8";
 
-export default function PoPdfView({ po, sr, history, back }: { po: PurchaseOrder; sr: ServiceRequest; history: ActivityData[]; back: { href: string; label: string } }) {
+export default function PoPdfView({ po, sr, billTo, history, back }: { po: PurchaseOrder; sr: ServiceRequest; billTo: PoBillTo; history: ActivityData[]; back: { href: string; label: string } }) {
   const approved = po.status === "APPROVED";
   const cell = { color: ink, borderColor: line, fontSize: 13 };
   return (
@@ -40,7 +41,7 @@ export default function PoPdfView({ po, sr, history, back }: { po: PurchaseOrder
           <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 2, mb: 3 }}>
             {[
               ["Supplier", [po.vendorName, `Vendor ${po.vendorId}`, po.vendorEmail]],
-              ["Bill to", [sr.companyName, `Company code ${po.companyCode}`, `Cost centre ${po.costCentre} · Plant ${po.plant}`]],
+              ["Bill to", [billTo.companyName, `Company code ${billTo.companyCode}`, `Cost centre ${billTo.costCentre}`]],
               ["Deliver to", [po.deliveryAddress, `Needed by ${fmtDate(po.neededBy)}`]],
             ].map(([title, lines]) => (
               <Box key={title as string} sx={{ bgcolor: "#F3F3FA", borderRadius: 1, p: 1.5 }}>

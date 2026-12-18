@@ -472,7 +472,7 @@ Form in three sections, with a side panel.
 - A4-style page:
   - Header: "Purchase order", PO type, purchasing group, PO number, date
   - Supplier block (name, vendor id, email)
-  - Bill to (company, company code, cost centre, plant) and Deliver to (address, needed by)
+  - Bill to (company and cost centre from the request, company code from the company reference data; not the drafted PO's values; no plant) and Deliver to (address, needed by)
   - Line table: # · Item (material code, details) · Qty · Unit price · Amount
   - Totals: subtotal, SST 8%, total
   - References: SR, quotation number and validity, account assignment
