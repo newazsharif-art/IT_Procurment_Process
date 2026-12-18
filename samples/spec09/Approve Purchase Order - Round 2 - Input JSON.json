@@ -1,0 +1,83 @@
+{
+  "requestId": "SR-1051",
+  "review": {
+    "round": "FIRST",
+    "decision": "SEND_TO_HOD",
+    "comment": "Receiving is closed from 25 Dec to 1 Jan, so a 30 Dec delivery can't be accepted. Please move the needed-by date into January (before 15 Jan 2027, when the quote expires) and add a receiving contact with phone number to the delivery address.",
+    "reviewedBy": {
+      "name": "Priya Nair",
+      "email": "priya.nair@company.example",
+      "role": "IT Procurement"
+    },
+    "reviewedAt": "2026-12-18T11:20:00+08:00",
+    "editedFields": []
+  },
+  "revision": {
+    "round": "HOD_REVISION",
+    "decision": "SUBMIT_REVISION",
+    "comment": "Moved delivery to 5 Jan 2027, after the receiving shutdown and before the quote expires on 15 Jan. Added Wei Tan as the receiving contact at loading bay B.",
+    "revisedBy": {
+      "name": "Daniel Lim",
+      "email": "daniel.lim@company.example",
+      "role": "HOD"
+    },
+    "revisedAt": "2026-12-18T14:30:00+08:00",
+    "editedFields": [
+      {
+        "field": "deliveryAddress",
+        "before": "Head office, Level 5, IT Infrastructure team",
+        "after": "Head office, Level 5, IT Infrastructure team. Receiving contact: Wei Tan, +60 12-000 0000, loading bay B, 9 am to 5 pm on weekdays"
+      },
+      {
+        "field": "neededBy",
+        "before": "2026-12-30",
+        "after": "2027-01-05"
+      }
+    ]
+  },
+  "purchaseOrder": {
+    "poId": "PO-DRAFT-1051",
+    "requestId": "SR-1051",
+    "status": "SECOND_REVIEW",
+    "poType": "ZIT",
+    "companyCode": "GB01",
+    "purchasingGroup": "002",
+    "vendorId": "V-100234",
+    "vendorName": "Northwind Tech Supplies",
+    "vendorEmail": "sales@northwind.example",
+    "plant": "KL01",
+    "accountAssignment": "COST_CENTRE",
+    "costCentre": "IT-1100",
+    "materialCode": "MON-27-STD",
+    "quantity": 5,
+    "unitPrice": 860,
+    "itemDetails": "Dell P2722H, 27-inch IPS, 2560 × 1440, USB-C 65 W, height-adjustable stand, 3-year warranty",
+    "deliveryAddress": "Head office, Level 5, IT Infrastructure team. Receiving contact: Wei Tan, +60 12-000 0000, loading bay B, 9 am to 5 pm on weekdays",
+    "neededBy": "2027-01-05",
+    "justification": "The infrastructure team is moving to dual-screen workstations for monitoring dashboards. Five engineers currently share two older 22-inch screens.",
+    "subtotal": 4300,
+    "sst": 344,
+    "total": 4644,
+    "quotationRef": "NTS-Q-2026-1051",
+    "quotationValidUntil": "2027-01-15",
+    "attachmentName": "NTS-Q-2026-1051.pdf",
+    "aiChecks": "Price and quantity match the quote\nQuote valid until 15 Jan 2027\nCost centre: unit price under RM 1,000\nMaterial code matched from \"27-inch monitor\"",
+    "draftedAt": "2026-12-18T10:15:00+08:00",
+    "approvedBy": "",
+    "approvedAt": "",
+    "pdfPath": "",
+    "itpComment": "Receiving is closed from 25 Dec to 1 Jan, so a 30 Dec delivery can't be accepted. Please move the needed-by date into January (before 15 Jan 2027, when the quote expires) and add a receiving contact with phone number to the delivery address.",
+    "itpCommentBy": "Priya Nair",
+    "itpCommentAt": "2026-12-18T11:20:00+08:00",
+    "hodComment": "Moved delivery to 5 Jan 2027, after the receiving shutdown and before the quote expires on 15 Jan. Added Wei Tan as the receiving contact at loading bay B.",
+    "hodRevisedAt": "2026-12-18T14:30:00+08:00",
+    "hodChangedFields": "deliveryAddress, neededBy",
+    "beforeHod": {
+      "deliveryAddress": "Head office, Level 5, IT Infrastructure team",
+      "neededBy": "2026-12-30",
+      "justification": "The infrastructure team is moving to dual-screen workstations for monitoring dashboards. Five engineers currently share two older 22-inch screens."
+    },
+    "cancelComment": "",
+    "editedFields": ""
+  }
+}

@@ -56,3 +56,25 @@ export function poSentToHodJson(po: PurchaseOrder, reviewerEmail: string): Recor
     purchaseOrder: { ...po, status: "WITH_HOD", beforeHod: null },
   };
 }
+
+/**
+ * The HOD revision's "Response JSON" (specs/08-spec-revisePurchaseOrder.md section 6), rebuilt from the
+ * stored PO: the input of the PO second-review task (specs/09-spec-approvePurchaseOrderR2.md section 3).
+ * Used by the seed and when the simulator has no Response JSON. The revision's editedFields come from
+ * hodChangedFields, with before from beforeHod and after from the PO.
+ */
+export function poRevisedJson(po: PurchaseOrder, reviewerEmail: string, hod: { name: string; email: string }): Record<string, unknown> {
+  const sent = poSentToHodJson(po, reviewerEmail);
+  const changed = po.hodChangedFields.split(",").map((f) => f.trim()).filter(Boolean) as ("deliveryAddress" | "neededBy" | "justification")[];
+  return {
+    requestId: sent.requestId,
+    review: sent.review,
+    revision: {
+      round: "HOD_REVISION", decision: "SUBMIT_REVISION", comment: po.hodComment,
+      revisedBy: { name: hod.name, email: hod.email, role: "HOD" },
+      revisedAt: po.hodRevisedAt,
+      editedFields: changed.map((field) => ({ field, before: po.beforeHod?.[field] ?? "", after: po[field] })),
+    },
+    purchaseOrder: { ...po, status: "SECOND_REVIEW" },
+  };
+}
