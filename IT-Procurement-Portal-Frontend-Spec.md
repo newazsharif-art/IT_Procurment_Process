@@ -439,12 +439,12 @@ Form in three sections, with a side panel.
 | Field | Example |
 |---|---|
 | PO type | ZIT |
-| Company code | GB01 |
+| Company code (read-only: from the company reference data, by the request's company) | GB01 |
 | Purchasing group | 002 |
 | Supplier | Northwind Tech Supplies · V-100234 |
 | Plant | KL01 |
 | Account assignment | Cost centre (unit price < RM 1,000) or Asset (≥ RM 1,000) |
-| Cost centre | IT-1100 |
+| Cost centre (read-only: from the request) | IT-1100 |
 | Material code | MON-27-STD |
 | Quantity | 3 |
 | Unit price (RM) | 845.00 |

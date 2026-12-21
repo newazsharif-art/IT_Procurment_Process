@@ -12,7 +12,7 @@ import "server-only";
  */
 import type { Activity, AiDecision, OpusTask, PurchaseOrder, QuoteOption, ServiceRequest, TaskType } from "../types";
 import {
-  getChoice, getHardware, getOpusTask, getPeople, getPO, getPOForSR, getRfqBundle, getSR, getVendors, opusTaskOps, poOps, rfqOps, writeSR,
+  getChoice, getCompanies, getHardware, getOpusTask, getPeople, getPO, getPOForSR, getRfqBundle, getSR, getVendors, opusTaskOps, poOps, rfqOps, writeSR,
 } from "../repo";
 import type { WriteOp } from "../store/kv";
 import { completeOffPlatformTask, opusHost, opusMode } from "./client";
@@ -405,13 +405,19 @@ async function readDraftedPo(input: Record<string, unknown>, sr: ServiceRequest,
   }
   const vendor = (await getVendors()).find((v) => v.vendorId === vendorId);
   const acct = s("accountAssignment");
+  // Company code and cost centre come from the portal's records, not the AI agent's draft: the company
+  // table (by the request's company) and the request. Opus's values are used only when those are missing.
+  const companyCode = (await getCompanies()).find((c) => c.companyName === sr.companyName)?.companyCode || s("companyCode");
+  const costCentre = sr.costCentre || s("costCentre");
+  if (s("companyCode") && s("companyCode") !== companyCode) console.warn(`${sr.requestId}: Opus PO companyCode ${s("companyCode")} differs from the portal's ${companyCode}; using the portal's`);
+  if (s("costCentre") && s("costCentre") !== costCentre) console.warn(`${sr.requestId}: Opus PO costCentre ${s("costCentre")} differs from the request's ${costCentre}; using the request's`);
   const aiChecks = Array.isArray(p.aiChecks) ? p.aiChecks.map((c) => String(c ?? "").trim()).filter(Boolean).join("\n") : s("aiChecks");
   return {
-    poId, requestId: sr.requestId, status: "FIRST_REVIEW", poType: s("poType"), companyCode: s("companyCode"),
+    poId, requestId: sr.requestId, status: "FIRST_REVIEW", poType: s("poType"), companyCode,
     purchasingGroup: s("purchasingGroup"), vendorId, vendorName: s("vendorName") || vendor?.vendorName || chosen.vendorName,
     vendorEmail: s("vendorEmail") || vendor?.vendorEmail || "", plant: s("plant"),
     accountAssignment: acct === "ASSET" || acct === "COST_CENTRE" ? acct : accountAssignmentFor(unitPrice),
-    costCentre: s("costCentre"), materialCode: s("materialCode"), quantity, unitPrice, itemDetails: s("itemDetails"),
+    costCentre, materialCode: s("materialCode"), quantity, unitPrice, itemDetails: s("itemDetails"),
     deliveryAddress: s("deliveryAddress") || sr.deliveryAddress, neededBy: s("neededBy") || sr.neededBy,
     justification: s("justification") || sr.justification, ...totals, quotationRef: s("quotationRef"),
     quotationValidUntil: s("quotationValidUntil"), attachmentName: s("attachmentName"), aiChecks,

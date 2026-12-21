@@ -110,7 +110,9 @@ Per `purchaseOrder` field:
 | `poId` | Required |
 | `requestId` | If present, must equal the top-level `requestId` |
 | `status` | Ignored; stored as `FIRST_REVIEW` |
-| `poType`, `companyCode`, `purchasingGroup`, `plant`, `costCentre`, `materialCode`, `itemDetails`, `quotationRef`, `quotationValidUntil`, `attachmentName` | Strings, `""` if missing or `null` |
+| `poType`, `purchasingGroup`, `plant`, `materialCode`, `itemDetails`, `quotationRef`, `quotationValidUntil`, `attachmentName` | Strings, `""` if missing or `null` |
+| `companyCode` | Ignored: taken from the company reference data by the SR's `companyName` (2026-12-21). The received value is used only when the company is not found; a different value is logged as a warning |
+| `costCentre` | Ignored: taken from the SR (2026-12-21). The received value is used only when the SR has none; a different value is logged as a warning |
 | `vendorId` | Required; must be the vendor of the chosen option (`choice:{requestId}` → option) |
 | `vendorName`, `vendorEmail` | Strings; when empty, taken from the vendor list |
 | `quantity`, `unitPrice` | Numbers or numeric strings. `quantity` a whole number ≥ 1, `unitPrice` > 0 |
@@ -262,6 +264,7 @@ top-level key unchanged, except:
 | Key | Approve | Send to HOD |
 |---|---|---|
 | Edited fields (`ITP_PO_FIELDS`), `vendorName`, `vendorEmail`, `accountAssignment` | New values | New values |
+| `companyCode`, `costCentre` | The stored PO's (the portal's) values, always (2026-12-21); not editable on P5 | Same |
 | `subtotal`, `sst`, `total` | Portal's totals | Portal's totals |
 | `status` | `"APPROVED"` | `"WITH_HOD"` |
 | `approvedBy`, `approvedAt` | User name, `reviewedAt` | Unchanged |

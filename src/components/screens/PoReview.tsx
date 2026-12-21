@@ -114,7 +114,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
               <Stack gap={2}>
                 <Box sx={g3}>
                   <TextField label="PO type" value={f.poType} onChange={set("poType")} sx={mark("poType")} helperText={helper("poType")} />
-                  <TextField label="Company code" value={f.companyCode} onChange={set("companyCode")} sx={mark("companyCode")} helperText={helper("companyCode")} />
+                  <TextField label="Company code" value={f.companyCode} slotProps={{ input: { readOnly: true } }} helperText={`From ${sr.companyName}`} />
                   <TextField label="Purchasing group" value={f.purchasingGroup} onChange={set("purchasingGroup")} sx={mark("purchasingGroup")} helperText={helper("purchasingGroup")} />
                 </Box>
                 <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)", gap: 2 }}>
@@ -126,7 +126,7 @@ export default function PoReview({ po, sr, vendors, taskOpen }: { po: PurchaseOr
                 <Box sx={g3}>
                   <TextField label="Account assignment" value={accountAssignmentLabel(acct)} slotProps={{ input: { readOnly: true } }}
                     helperText={acct === "ASSET" ? "Asset: unit price RM 1,000 or more" : "Cost centre: unit price under RM 1,000"} />
-                  <TextField label="Cost centre" value={f.costCentre} onChange={set("costCentre")} sx={mark("costCentre")} helperText={helper("costCentre")} />
+                  <TextField label="Cost centre" value={f.costCentre} slotProps={{ input: { readOnly: true } }} helperText={`From ${sr.requestId}`} />
                   <TextField label="Material code" value={f.materialCode} onChange={set("materialCode")} sx={mark("materialCode")} helperText={helper("materialCode")} />
                 </Box>
                 <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 2 }}>

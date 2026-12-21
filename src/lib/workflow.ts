@@ -421,8 +421,9 @@ export async function confirmVendor(user: DemoUser, srId: string, optionId: stri
 /* P5 · PO reviews (first review: off-platform task, spec 07; second: call I) */
 /* ------------------------------------------------------------------ */
 
+/** PO fields IT Procurement may edit on P5. Company code and cost centre come from the request and company table. */
 export const ITP_PO_FIELDS = [
-  "poType", "companyCode", "purchasingGroup", "vendorId", "plant", "costCentre", "materialCode", "quantity",
+  "poType", "purchasingGroup", "vendorId", "plant", "materialCode", "quantity",
   "unitPrice", "itemDetails", "deliveryAddress", "neededBy",
 ] as const;
 
@@ -540,7 +541,8 @@ function poReviewOutput(user: DemoUser, decision: "APPROVE" | "SEND_TO_HOD" | "C
 /** The purchaseOrder keys a review sets in the Response JSON (spec 07 6.2, spec 09 6.2). */
 function poChanges(decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL", before: PurchaseOrder, after: PurchaseOrder): Partial<PurchaseOrder> {
   if (decision === "CANCEL") return { status: after.status, cancelComment: after.cancelComment };
-  const out: Record<string, unknown> = {};
+  // The portal's company code and cost centre replace whatever the drafted PO carried (option A).
+  const out: Record<string, unknown> = { companyCode: after.companyCode, costCentre: after.costCentre };
   for (const f of editedList(after)) out[f] = after[f];
   if (after.vendorId !== before.vendorId) Object.assign(out, { vendorName: after.vendorName, vendorEmail: after.vendorEmail });
   Object.assign(out, { subtotal: after.subtotal, sst: after.sst, total: after.total, status: after.status, editedFields: after.editedFields });
