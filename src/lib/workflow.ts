@@ -21,7 +21,7 @@ import { srCaseFields } from "./opus/fields";
 import { accountAssignmentFor, EMAIL_RE, estimate, parseEmails, poTotals } from "./rules";
 import { addDaysYmd, fmtDate, fmtDateTime, nowIso, todayMyt, toMytIso } from "./format";
 import { rfqVendorFrom } from "./opus/generators";
-import { storePoPdf } from "./pdf/store";
+import { poBillTo, storePoPdf } from "./pdf/store";
 import { EMAIL_DRAFT_MAX, emailSubjectFromHtml, htmlText, rfqSubject, sameEmailDraft, sanitizeEmailHtml } from "./html";
 
 export class ApiError extends Error {
@@ -454,10 +454,14 @@ async function applyItpEdits(po: PurchaseOrder, edits: Partial<PurchaseOrder>) {
 }
 
 export async function poReview(user: DemoUser, poId: string, decision: "APPROVE" | "SEND_TO_HOD" | "CANCEL", comment: string, edits: Partial<PurchaseOrder>) {
-  const po = await getPO(poId);
-  if (!po) throw new ApiError(404, "PO not found");
-  const sr = await getSR(po.requestId);
+  const stored = await getPO(poId);
+  if (!stored) throw new ApiError(404, "PO not found");
+  const sr = await getSR(stored.requestId);
   if (!sr) throw new ApiError(404, "Request not found");
+  // Company code and cost centre always come from the portal's records (company table, request), also for
+  // a PO stored before that rule with blank or wrong values. They are not IT Procurement edits.
+  const codes = await poBillTo(stored);
+  const po: PurchaseOrder = { ...stored, companyCode: codes.companyCode, costCentre: codes.costCentre };
   const first = sr.status === "PO_FIRST_REVIEW";
   const second = sr.status === "PO_SECOND_REVIEW";
   if (!first && !second) throw new ApiError(409, `${poId} is not waiting for your review`);
