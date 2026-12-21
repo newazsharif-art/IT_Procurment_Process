@@ -23,6 +23,45 @@ type F = {
   hodEmail: string; justification: string;
 };
 
+/** Demo only: sample requests for "Fill demo data". Hardware types must exist in the catalogue. */
+const DEMO_SAMPLES = [
+  {
+    hardwareType: "27-inch monitor", quantity: "3", daysAhead: 21,
+    requestedFor: "wei.tan@company.example, arjun.menon@company.example, mei.ling@company.example",
+    description: "Height-adjustable stand and USB-C with power delivery, so the engineers can use one cable from their laptops.",
+    deliveryAddress: "Head office, Level 5, IT Infrastructure team",
+    justification: "The infrastructure team is moving to dual-screen workstations for the monitoring dashboards. Three engineers currently share one older 22-inch screen.",
+  },
+  {
+    hardwareType: "14-inch laptop", quantity: "2", daysAhead: 28,
+    requestedFor: "nurul.huda@company.example, hafiz.ismail@company.example",
+    description: "At least 16 GB RAM and 512 GB SSD, Windows 11 Pro.",
+    deliveryAddress: "Head office, Level 3, Finance and Planning",
+    justification: "Two new analysts join the planning team next month and need laptops for the budgeting tools.",
+  },
+  {
+    hardwareType: "USB-C docking station", quantity: "4", daysAhead: 14,
+    requestedFor: "aisyah.rahman@company.example, wei.tan@company.example, arjun.menon@company.example, mei.ling@company.example",
+    description: "Dual display output and 100 W charging.",
+    deliveryAddress: "Site Office B, Level 2, Project Controls",
+    justification: "The project controls team moves to hot desks at Site Office B and needs docks to connect their laptops to the shared monitors.",
+  },
+  {
+    hardwareType: "Wireless headset", quantity: "5", daysAhead: 10,
+    requestedFor: "aisyah.rahman@company.example, wei.tan@company.example, arjun.menon@company.example, mei.ling@company.example, hafiz.ismail@company.example",
+    description: "Noise-cancelling microphone, certified for Microsoft Teams.",
+    deliveryAddress: "Head office, Level 5, IT Service Desk",
+    justification: "The service desk is taking more calls on Teams. The current wired headsets are failing and tie agents to their desks.",
+  },
+];
+
+/** A YYYY-MM-DD date the given number of days after another. */
+function addDays(ymd: string, days: number) {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export default function RequestForm({ options, defaults, draft, notice, errorNotice }: {
   options: FormOptions; defaults: F; draft: ServiceRequest | null; notice?: string; errorNotice?: string;
 }) {
@@ -86,6 +125,23 @@ export default function RequestForm({ options, defaults, draft, notice, errorNot
     }
   }
 
+  // Demo helper: fills the form with the next sample (organisation and HOD keep the requester's defaults).
+  const [sampleIndex, setSampleIndex] = useState(0);
+  function fillDemo() {
+    const d = DEMO_SAMPLES[sampleIndex % DEMO_SAMPLES.length]!;
+    const hardwareType = options.hardware.some((h) => h.hardwareType === d.hardwareType) ? d.hardwareType : options.hardware[0]?.hardwareType ?? "";
+    setF((p) => ({
+      ...p,
+      costCentre: p.costCentre || defaults.costCentre || "IT-1100",
+      hodEmail: p.hodEmail || defaults.hodEmail,
+      hardwareType, quantity: d.quantity, requestedFor: d.requestedFor, description: d.description,
+      deliveryAddress: d.deliveryAddress, neededBy: addDays(options.minDate, d.daysAhead), justification: d.justification,
+    }));
+    setSampleIndex((i) => i + 1);
+    setErrors({});
+    setMessage(null);
+  }
+
   const err = (k: keyof F) => ({ error: !!errors[k], helperText: errors[k] });
   const grid2 = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 2 } as const;
 
@@ -95,6 +151,11 @@ export default function RequestForm({ options, defaults, draft, notice, errorNot
         title={draft ? `Continue draft ${draft.requestId}` : "New request"}
         subtitle="One item per request. Raise separate requests for different hardware types."
         back={{ href: "/requester", label: "Dashboard" }}
+        actions={
+          <Button variant="outlined" onClick={fillDemo} disabled={!!busy} startIcon={<Icon name="auto_fix_high" size={18} />}>
+            Fill demo data
+          </Button>
+        }
       />
       {message && <Alert severity={message.type} sx={{ mb: 2 }} role="status">{message.text}</Alert>}
       <Box component="form" noValidate onSubmit={(e) => { e.preventDefault(); save(true); }} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 340px", gap: 3, alignItems: "start" }}>
